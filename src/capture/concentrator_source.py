@@ -10,7 +10,7 @@ import asyncio
 import logging
 import os
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, AsyncIterator, Optional
+from typing import TYPE_CHECKING, AsyncIterator, Callable, Optional
 
 from src.capture.base import CaptureSource
 from src.hal.concentrator_config import ConcentratorChannelPlan
@@ -53,6 +53,10 @@ class ConcentratorCaptureSource(CaptureSource):
         self._running = False
         self._restart_lock = asyncio.Lock()
         self._restarting = False
+        # Survey controller hooks: with a sink set, received frames go to it and not to the normal pipeline.
+        self._normal_plan = self._channel_plan
+        self._normal_syncword = syncword
+        self._survey_sink: Optional[Callable[[list], None]] = None
 
     @staticmethod
     def _resolve_channel_plan(
@@ -132,11 +136,62 @@ class ConcentratorCaptureSource(CaptureSource):
             finally:
                 self._restarting = False
 
+    # -- survey controller interface ---------------------------------------------------
+
+    @property
+    def wrapper(self) -> SX1302Wrapper:
+        return self._wrapper
+
+    @property
+    def normal_plan(self) -> ConcentratorChannelPlan:
+        return self._normal_plan
+
+    @property
+    def normal_syncword(self) -> int:
+        return self._normal_syncword
+
+    def set_survey_sink(self, sink: Optional[Callable[[list], None]]) -> None:
+        """Route every received frame (all CRC states) to *sink* instead of the decode pipeline; None restores normal."""
+        self._survey_sink = sink
+        self._wrapper.tx_blocked = sink is not None
+
+    async def apply_plan(self, plan: ConcentratorChannelPlan, syncword: int) -> None:
+        """Stop the concentrator and restart it on *plan* with *syncword* (about 2.9 s on the RAK, measured in E1).
+
+        Goes through ``start()`` so a patched start (TX gain table) still applies. The receive loop stays alive
+        and is only paused, so the normal pipeline resumes without a new generator."""
+        async with self._restart_lock:
+            self._restarting = True
+            try:
+                await asyncio.sleep(0.05)
+                self._wrapper.stop()
+                await asyncio.sleep(0.1)
+                self._channel_plan = plan
+                self._syncword = syncword
+                await self.start()
+            finally:
+                self._restarting = False
+
+    async def restore_normal(self) -> None:
+        """Put back the plan and sync word the service started with."""
+        await self.apply_plan(self._normal_plan, self._normal_syncword)
+
+    def set_syncword_runtime(self, syncword: int) -> None:
+        """Change the receive sync word without a restart (about 1 ms, E2). It is global to all channels (E3)."""
+        self._syncword = syncword
+        self._wrapper.set_syncword(syncword)
+
     async def packets(self) -> AsyncIterator[RawCapture]:
         poll_count = 0
         while self._running or self._restarting:
             if self._restarting:
                 await asyncio.sleep(self._poll_interval)
+                continue
+            if self._survey_sink is not None:
+                frames = self._wrapper.receive_raw()
+                if frames:
+                    self._survey_sink(frames)
+                await asyncio.sleep(0.005)
                 continue
             raw_packets = self._wrapper.receive()
             poll_count += 1

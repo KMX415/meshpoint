@@ -57,6 +57,7 @@ from src.api.routes import (
     public_view_routes,
     metrics_routes,
     rf_routes,
+    survey_routes,
     serial_config_routes,
     stats_routes,
     system_config_routes,
@@ -277,6 +278,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
             channel_hash_resolver=channel_hash_resolver,
         )
         _init_dangerous_registry(pipeline, config)
+        survey_controller = await _start_survey(pipeline, config, audit_writer)
         print_banner(config)
         logger.info("Meshpoint started -- listening for packets")
         from src.radio.pimesh_runtime import publish_readiness
@@ -284,6 +286,8 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         yield
         radio_health.cancel()
         await asyncio.gather(radio_health, return_exceptions=True)
+        if survey_controller is not None:
+            await survey_controller.stop()
         if _spectral_scan_service is not None:
             await _spectral_scan_service.stop()
         if _noise_floor_emitter_task is not None:
@@ -357,6 +361,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     app.include_router(meshtasticd_routes.router, dependencies=protected)
     app.include_router(stats_routes.router, dependencies=protected)
     app.include_router(rf_routes.router, dependencies=protected)
+    app.include_router(survey_routes.router, dependencies=protected)
 
     plugin_runtime.mount(app)
     app.state.plugin_runtime = plugin_runtime
@@ -1016,6 +1021,28 @@ def _inject_tx_gain_into_source(coord: PipelineCoordinator) -> None:
         )
 
     conc_source.start = _start_with_tx_gain
+
+
+async def _start_survey(coord: PipelineCoordinator, config: AppConfig, audit_writer):
+    """Opt-in survey controller (survey.enabled). Returns it, or None when disabled or there is no concentrator."""
+    if not config.survey.enabled:
+        return None
+    source = _find_concentrator_source(coord)
+    if source is None:
+        logger.warning("survey.enabled is set but there is no concentrator capture source")
+        return None
+    from src.survey.controller import SurveyController
+    from src.survey.frames import FrameStore
+
+    store = FrameStore(config.survey.max_frames, config.survey.data_dir)
+    controller = SurveyController(
+        source, config.survey, config.radio.region or "US", store,
+        audit=lambda action, params: audit_writer.write(user="survey", action=action, params=params),
+    )
+    await controller.start()
+    survey_routes.init_routes(controller, config.survey, config.radio.region or "US")
+    logger.info("Survey controller enabled (max job %d s)", config.survey.max_job_s)
+    return controller
 
 
 def _find_meshcore_source(coord: PipelineCoordinator):
