@@ -80,6 +80,7 @@ class ConcentratorPacket:
     coderate: int
     crc_ok: bool
     timestamp_us: int
+    freq_offset_hz: Optional[int] = None
 
 
 class SX1302Wrapper:
@@ -300,6 +301,7 @@ class SX1302Wrapper:
                     coderate=pkt.coderate,
                     crc_ok=(pkt.status == STAT_CRC_OK),
                     timestamp_us=pkt.count_us,
+                    freq_offset_hz=pkt.freq_offset,
                 )
             )
 

@@ -155,6 +155,9 @@ class ConcentratorCaptureSource(CaptureSource):
                     bandwidth_khz=BW_MAP.get(pkt.bandwidth, 125.0),
                     coding_rate=_RX_CODING_RATES.get(pkt.coderate, "Unknown"),
                     timestamp=datetime.now(timezone.utc),
+                    frequency_offset_hz=(
+                        None if pkt.freq_offset_hz is None else float(pkt.freq_offset_hz)
+                    ),
                 )
 
                 yield RawCapture(
