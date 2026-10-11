@@ -84,6 +84,7 @@ class ConcentratorPacket:
     crc_ok: bool
     timestamp_us: int
     if_chain: int = -1
+    freq_offset_hz: Optional[int] = None
 
 
 class SX1302Wrapper:
@@ -319,6 +320,7 @@ class SX1302Wrapper:
                     crc_ok=(pkt.status == STAT_CRC_OK),
                     timestamp_us=pkt.count_us,
                     if_chain=int(pkt.if_chain),
+                    freq_offset_hz=pkt.freq_offset,
                 )
             )
 

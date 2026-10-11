@@ -16,6 +16,10 @@ class SignalMetrics:
     snr: Optional[float] = None
     coding_rate: str = "4/8"
     timestamp: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    # Transmitter frequency error against the channel centre, in Hz, as measured by the
+    # concentrator (None when the source cannot measure it). Read by plugins only: it is
+    # deliberately left out of ``to_dict`` so API, MQTT and upstream payloads are unchanged.
+    frequency_offset_hz: Optional[float] = None
 
     @property
     def signal_quality_percent(self) -> Optional[float]:
