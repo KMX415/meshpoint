@@ -16,9 +16,10 @@ class SignalMetrics:
     snr: Optional[float] = None
     coding_rate: str = "4/8"
     timestamp: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
-    # Transmitter frequency error against the channel centre, in Hz, as measured by the
-    # concentrator (None when the source cannot measure it). Read by plugins only: it is
-    # deliberately left out of ``to_dict`` so API, MQTT and upstream payloads are unchanged.
+    # Per-packet frequency offset in Hz as the concentrator reports it (None when the source cannot
+    # measure it). Receiver-relative: channel centre minus transmitter, so a positive value means the
+    # transmitter is BELOW the centre (measured with a transmitter at known shifts: slope -1.0). Read by
+    # plugins only: it is deliberately left out of ``to_dict`` so API, MQTT and upstream payloads are unchanged.
     frequency_offset_hz: Optional[float] = None
 
     @property
