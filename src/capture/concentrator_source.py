@@ -84,6 +84,7 @@ class ConcentratorCaptureSource(CaptureSource):
         return self._wrapper.crc_bad_count, self._wrapper.no_crc_count
 
     async def start(self) -> None:
+        self._channel_plan.validate_rf_mapping()
         self._wrapper.load()
 
         late_reset = os.environ.get("CONCENTRATOR_LATE_RESET", "0") == "1"
@@ -163,6 +164,7 @@ class ConcentratorCaptureSource(CaptureSource):
                     capture_source="concentrator",
                     timestamp=datetime.now(timezone.utc),
                     protocol_hint=Protocol.MESHTASTIC,
+                    if_chain=pkt.if_chain,
                 )
 
             await asyncio.sleep(self._poll_interval)

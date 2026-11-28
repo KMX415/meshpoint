@@ -48,6 +48,8 @@ class RawCapture:
     pre_decoded: Optional[dict] = None
     # Pre-parsed meshtastic-python receive dict (meshtasticd / TCP path).
     meshtastic_api_packet: Optional[dict[str, Any]] = None
+    # Local receive provenance only; not a Meshtastic channel index.
+    if_chain: int = -1
 
 
 @dataclass
