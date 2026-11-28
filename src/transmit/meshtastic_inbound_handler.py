@@ -29,7 +29,7 @@ class MeshtasticInboundHandler:
 
         if packet.packet_type == PacketType.TRACEROUTE:
             if (packet.decoded_payload or {}).get("request_id"):
-                logger.info("Traceroute response from %s: %s", packet.source_id, packet.decoded_payload)
+                logger.debug("Received traceroute response")
                 return
             logger.info(
                 "Inbound traceroute from %s (id=%s ch=0x%02x)",

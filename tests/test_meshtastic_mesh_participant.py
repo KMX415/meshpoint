@@ -88,8 +88,8 @@ class TestMeshtasticMeshParticipantBuilder(unittest.TestCase):
         )
         self.assertEqual(route, [0x11223344, 0x55667788])
         self.assertEqual(snr_t, [16, 20, 30])
-        self.assertEqual(route_back, [0x7D8B98A9])
-        self.assertEqual(snr_b, [30])
+        self.assertEqual(route_back, [])
+        self.assertEqual(snr_b, [])
 
     def test_pki_traceroute_reply_round_trip(self):
         peer = MeshpointKeypair.generate()

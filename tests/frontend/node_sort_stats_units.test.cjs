@@ -30,6 +30,7 @@ function fixture() {
         dispatchEvent(event) { for (const fn of listeners.get(event.type) || []) fn(event); },
     };
     const context = vm.createContext({ window, console,
+        fetch: async () => ({ok: false}),
         CustomEvent: class { constructor(type, options) { this.type = type; this.detail = options.detail; } },
         localStorage: { getItem: key => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, value) },
         document: { getElementById: id => elements.get(id) || null,

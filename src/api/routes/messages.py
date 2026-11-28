@@ -126,12 +126,15 @@ async def send_message(
 
 
 @router.post("/traceroute/{destination}")
-async def send_traceroute(destination: str, _claims: SessionClaims = Depends(require_admin)):
+async def send_traceroute(destination: str, channel: int = 0, hop_limit: Optional[int] = None,
+                          _claims: SessionClaims = Depends(require_admin)):
     if _tx_service is None:
         raise HTTPException(503, "Transmit service not available")
-    result = await _tx_service.send_traceroute(destination)
+    result = await _tx_service.send_traceroute(destination, channel=channel, hop_limit=hop_limit)
     return {"success": result.success, "packet_id": result.packet_id,
-            "error": result.error, "airtime_ms": result.airtime_ms}
+            "error": result.error, "airtime_ms": result.airtime_ms,
+            "source_id": f"{_tx_service.source_node_id:08x}",
+            "channel_hash": _tx_service._resolve_channel(channel)[0] if result.success else None}
 
 @router.post("/advert")
 async def send_meshcore_advert(
@@ -303,11 +306,12 @@ async def get_contacts():
 
 @router.get("/status")
 async def get_status():
-    mt_status = {"enabled": False, "node_id": ""}
+    mt_status = {"enabled": False, "node_id": "", "traceroute_enabled": False}
     mc_status = {"enabled": False, "connected": False, "companion_name": ""}
 
     if _tx_service:
         mt_status["enabled"] = _tx_service.meshtastic_enabled
+        mt_status["traceroute_enabled"] = _tx_service.traceroute_enabled
         mt_status["node_id"] = f"!{_tx_service.source_node_id:08x}"
         mc_status["enabled"] = _tx_service.meshcore_enabled
 

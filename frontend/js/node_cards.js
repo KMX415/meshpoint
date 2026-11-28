@@ -16,6 +16,13 @@ class NodeCards {
         this._container = document.getElementById(containerId);
         this._onCardClick = onCardClick;
         this._nodes = [];
+        this._tracerouteEnabled = false;
+        this._localNodeId = '';
+        fetch('/api/messages/status').then(r => r.ok ? r.json() : null).then(d => {
+            this._tracerouteEnabled = d?.meshtastic?.traceroute_enabled === true;
+            this._localNodeId = String(d?.meshtastic?.node_id || '').replace(/^!/, '').toLowerCase();
+            this._render();
+        }).catch(() => {});
         this._searchQuery = '';
         this._sortBy = this._loadSavedSort();
         this._filter = this._loadSavedFilter();
@@ -222,7 +229,7 @@ class NodeCards {
     }
 
     async _runTraceroute(destination) {
-        if (this._traceRunning) return;
+        if (this._traceRunning || !this._tracerouteEnabled || this._isLocal({node_id: destination})) return;
         this._traceRunning = true;
         const dialog = document.createElement('dialog');
         dialog.style.cssText = 'background:#172231;color:#e5e7eb;border:1px solid #64748b;border-radius:8px;padding:24px;max-width:90vw';
@@ -235,18 +242,58 @@ class NodeCards {
         document.body.appendChild(dialog);
         dialog.showModal();
         const norm = v => String(v || '').replace(/^!/, '').toLowerCase();
-        const started = Date.now();
+        let started;
         try {
-            const tx = await fetch('/api/messages/traceroute/' + encodeURIComponent(destination), {method:'POST'});
+            const channelResponse = await fetch('/api/messages/channels');
+            if (!channelResponse.ok) throw new Error('Channels unavailable');
+            const channels = (await channelResponse.json()).filter(c => c.protocol === 'meshtastic');
+            if (!dialog.open) return;
+            const channel = document.createElement('select');
+            channel.setAttribute('aria-label', 'Channel');
+            for (const c of channels) {
+                const option = document.createElement('option');
+                option.value = c.channel;
+                option.textContent = c.name;
+                channel.appendChild(option);
+            }
+            const hops = document.createElement('select');
+            hops.setAttribute('aria-label', 'Hop limit');
+            for (let i = 0; i <= 7; i++) {
+                const option = document.createElement('option');
+                option.value = i;
+                option.textContent = i + ' hops';
+                option.selected = i === 3;
+                hops.appendChild(option);
+            }
+            const send = document.createElement('button');
+            send.textContent = 'Start traceroute';
+            send.disabled = !channels.length;
+            dialog.insertBefore(channel, close);
+            dialog.insertBefore(hops, close);
+            dialog.insertBefore(send, close);
+            status.textContent = 'Choose a channel and hop limit';
+            const confirmed = await new Promise(resolve => {
+                send.onclick = () => resolve(true);
+                dialog.addEventListener('close', () => resolve(false), {once: true});
+            });
+            if (!confirmed) return;
+            send.disabled = true;
+            channel.disabled = true;
+            hops.disabled = true;
+            started = Date.now();
+            const query = new URLSearchParams({channel: channel.value, hop_limit: hops.value});
+            const tx = await fetch('/api/messages/traceroute/' + encodeURIComponent(destination) + '?' + query, {method:'POST'});
             const result = await tx.json();
             if (!tx.ok || !result.success) throw new Error(result.error || result.detail || 'TX failed');
             const requestId = parseInt(result.packet_id, 16);
+            this._localNodeId = norm(result.source_id);
             status.textContent = 'Waiting for response… (' + result.packet_id + ')';
             while (dialog.open && Date.now() - started < 60000) {
                 const rx = await fetch('/api/packets/by-source/' + encodeURIComponent(norm(destination)) + '?limit=100');
                 if (!rx.ok) throw new Error('Packet lookup failed');
                 const packets = await rx.json();
                 const match = packets.find(p => p.packet_type === 'traceroute' && p.decrypted &&
+                    p.capture_source === 'concentrator' && !p.via_mqtt && p.channel_hash === result.channel_hash &&
                     norm(p.source_id) === norm(destination) && norm(p.destination_id) === norm(this._localNodeId) &&
                     Number(p.decoded_payload?.request_id) === requestId && Date.parse(p.timestamp) >= started - 5000);
                 if (match && dialog.open) {
@@ -336,7 +383,7 @@ class NodeCards {
             ${signal}
             ${telemetry}
             ${meta}
-            ${proto === 'meshtastic' && !this._isLocal(n) && /^[!]?([0-9a-f]{8})$/i.test(n.node_id) ? '<button type="button" class="nc-chip" data-traceroute>Traceroute</button>' : ''}
+            ${this._tracerouteEnabled && proto === 'meshtastic' && !this._isLocal(n) && /^[!]?([0-9a-f]{8})$/i.test(n.node_id) ? '<button type="button" class="nc-chip" data-traceroute>Traceroute</button>' : ''}
         </div>`;
     }
 

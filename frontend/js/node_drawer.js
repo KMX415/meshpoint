@@ -7,6 +7,7 @@ class NodeDrawer {
         this._drawer = document.getElementById(drawerId);
         this._onSendMessage = options.onSendMessage || null;
         this._onTraceroute = options.onTraceroute || null;
+        this._canTraceroute = options.canTraceroute || (() => false);
         this._traceOptions = options.traceOptions || (() => ({}));
         this._onViewOnMap = options.onViewOnMap || null;
         this._currentNode = null;
@@ -145,7 +146,7 @@ class NodeDrawer {
             div.appendChild(mapBtn);
         }
 
-        if (this._onTraceroute && (n.protocol || 'meshtastic') === 'meshtastic' && /^!?[0-9a-f]{8}$/i.test(n.node_id)) {
+        if (this._onTraceroute && this._canTraceroute(n) && (n.protocol || 'meshtastic') === 'meshtastic' && /^!?[0-9a-f]{8}$/i.test(n.node_id)) {
             const traceBtn = document.createElement('button');
             traceBtn.className = 'nd-action-btn';
             traceBtn.textContent = 'Traceroute';
