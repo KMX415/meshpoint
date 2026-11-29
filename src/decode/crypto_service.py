@@ -58,7 +58,14 @@ class CryptoService:
         return base64.b64decode("".join(value.split()), validate=True)
 
     def add_meshcore_channel_key(self, name: str, key_hex: str) -> None:
-        self._meshcore_keys[name] = self._expand_key(bytes.fromhex(key_hex))
+        try:
+            raw = bytes.fromhex(key_hex)
+        except (TypeError, ValueError):
+            # MeshCore keys sit after every Meshtastic slot, so skipping shifts nothing.
+            self._meshcore_keys.pop(name, None)
+            logger.warning("MeshCore channel %r unavailable: correct its hex key in Channels", name)
+            return
+        self._meshcore_keys[name] = self._expand_key(raw)
 
     def clear_channel_keys(self) -> None:
         """Drop all non-default channel keys."""
