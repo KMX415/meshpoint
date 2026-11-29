@@ -81,6 +81,7 @@ class Packet:
     # source_id and packet_id so other nodes' dedup treats it as a
     # legitimate relay rather than a fresh broadcast.
     raw_radio_packet: Optional[bytes] = None
+    nodeinfo_metadata_accepted: bool = True
     decrypted: bool = False
     # Index into crypto.get_all_keys() of the key that decrypted this
     # packet. Set even when channel_hash does not match a local name+key
@@ -116,6 +117,7 @@ class Packet:
             "relay_node": self.relay_node,
             "decoded_payload": self.decoded_payload,
             "decrypted": self.decrypted,
+            "nodeinfo_metadata_accepted": self.nodeinfo_metadata_accepted,
             "capture_source": self.capture_source,
             "timestamp": self.timestamp.isoformat(),
         }

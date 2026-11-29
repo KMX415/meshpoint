@@ -6,6 +6,8 @@ class NodeDrawer {
     constructor(drawerId, options = {}) {
         this._drawer = document.getElementById(drawerId);
         this._onSendMessage = options.onSendMessage || null;
+        this._onNodeInfo = options.onNodeInfo || null;
+        this._canNodeInfo = options.canNodeInfo || (() => false);
         this._onTraceroute = options.onTraceroute || null;
         this._canTraceroute = options.canTraceroute || (() => false);
         this._traceOptions = options.traceOptions || (() => ({}));
@@ -144,6 +146,14 @@ class NodeDrawer {
                 this.close();
             });
             div.appendChild(mapBtn);
+        }
+
+        if (this._onNodeInfo && this._canNodeInfo(n) && n.protocol === 'meshtastic' && /^!?[0-9a-f]{8}$/i.test(n.node_id)) {
+            const infoBtn = document.createElement('button');
+            infoBtn.className = 'nd-action-btn';
+            infoBtn.textContent = 'Request node info';
+            infoBtn.addEventListener('click', () => this._onNodeInfo(n));
+            div.appendChild(infoBtn);
         }
 
         if (this._onTraceroute && this._canTraceroute(n) && (n.protocol || 'meshtastic') === 'meshtastic' && /^!?[0-9a-f]{8}$/i.test(n.node_id)) {

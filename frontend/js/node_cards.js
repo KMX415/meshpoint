@@ -17,9 +17,11 @@ class NodeCards {
         this._onCardClick = onCardClick;
         this._nodes = [];
         this._tracerouteEnabled = false;
+        this._nodeinfoEnabled = false;
         this._localNodeId = '';
         fetch('/api/messages/status').then(r => r.ok ? r.json() : null).then(d => {
             this._tracerouteEnabled = d?.meshtastic?.traceroute_enabled === true;
+            this._nodeinfoEnabled = d?.meshtastic?.nodeinfo_exchange_enabled === true;
             this._localNodeId = String(d?.meshtastic?.node_id || '').replace(/^!/, '').toLowerCase();
             this._render();
         }).catch(() => {});
@@ -161,7 +163,7 @@ class NodeCards {
             if (packet.snr != null) n.latest_snr = packet.snr;
             if (sf != null) n.latest_spreading_factor = sf;
             if (bw != null) n.latest_bandwidth_khz = bw;
-            if (packet.decoded_payload?.long_name) {
+            if (packet.nodeinfo_metadata_accepted !== false && packet.decoded_payload?.long_name) {
                 n.long_name = packet.decoded_payload.long_name;
             }
             this._nodes.splice(idx, 1);
@@ -169,8 +171,8 @@ class NodeCards {
         } else {
             this._nodes.unshift({
                 node_id: packet.source_id,
-                long_name: packet.decoded_payload?.long_name || null,
-                short_name: packet.decoded_payload?.short_name || null,
+                long_name: packet.nodeinfo_metadata_accepted === false ? null : packet.decoded_payload?.long_name || null,
+                short_name: packet.nodeinfo_metadata_accepted === false ? null : packet.decoded_payload?.short_name || null,
                 protocol: packet.protocol || 'meshtastic',
                 last_heard: new Date().toISOString(),
                 latest_rssi: packet.rssi,
@@ -311,6 +313,86 @@ class NodeCards {
             status.textContent = String(e.message || e);
         } finally {
             this._traceRunning = false;
+            if (!dialog.open) dialog.remove();
+            else dialog.addEventListener('close', () => dialog.remove(), {once:true});
+        }
+    }
+
+    async _runNodeInfo(destination) {
+        if (this._nodeinfoRunning || !this._nodeinfoEnabled || this._isLocal({node_id: destination})) return;
+        this._nodeinfoRunning = true;
+        const dialog = document.createElement('dialog');
+        dialog.style.cssText = 'background:#172231;color:#e5e7eb;border:1px solid #64748b;border-radius:8px;padding:24px;max-width:90vw';
+        const status = document.createElement('p');
+        status.textContent = 'Request node info from ' + destination + '…';
+        const close = document.createElement('button');
+        close.textContent = 'Close';
+        close.onclick = () => dialog.close();
+        dialog.append(status, close);
+        document.body.appendChild(dialog);
+        dialog.showModal();
+        let started;
+        try {
+            const channelResponse = await fetch('/api/messages/channels');
+            if (!channelResponse.ok) throw new Error('Channels unavailable');
+            const channels = (await channelResponse.json()).filter(c => c.protocol === 'meshtastic');
+            if (!dialog.open) return;
+            const channel = document.createElement('select');
+            channel.setAttribute('aria-label', 'Channel');
+            for (const c of channels) {
+                const option = document.createElement('option');
+                option.value = c.channel;
+                option.textContent = c.name;
+                channel.appendChild(option);
+            }
+            const hops = document.createElement('select');
+            hops.setAttribute('aria-label', 'Hop limit');
+            for (let i = 0; i <= 7; i++) {
+                const option = document.createElement('option');
+                option.value = i;
+                option.textContent = i + ' hops';
+                option.selected = i === 3;
+                hops.appendChild(option);
+            }
+            const send = document.createElement('button');
+            send.textContent = 'Request node info';
+            send.disabled = !channels.length;
+            dialog.insertBefore(channel, close);
+            dialog.insertBefore(hops, close);
+            dialog.insertBefore(send, close);
+            status.textContent = 'Choose a channel and hop limit';
+            const confirmed = await new Promise(resolve => {
+                send.onclick = () => resolve(true);
+                dialog.addEventListener('close', () => resolve(false), {once: true});
+            });
+            if (!confirmed) return;
+            send.disabled = true;
+            channel.disabled = true;
+            hops.disabled = true;
+            started = Date.now();
+            const query = new URLSearchParams({channel: channel.value, hop_limit: hops.value});
+            const tx = await fetch('/api/messages/nodeinfo/' + encodeURIComponent(destination) + '?' + query, {method:'POST'});
+            const result = await tx.json();
+            if (!tx.ok || !result.success) throw new Error(result.error || result.detail || 'TX failed');
+            status.textContent = 'Request sent. Waiting for NodeInfo response...';
+            while (dialog.open && Date.now() - started < 100000) {
+                const rx = await fetch('/api/messages/nodeinfo/status/' + encodeURIComponent(result.request_id));
+                if (!rx.ok) throw new Error('Request status unavailable or expired');
+                const exchange = await rx.json();
+                if (!dialog.open) return;
+                if (exchange.status === 'response_received') {
+                    status.textContent = 'NodeInfo response received';
+                    return;
+                }
+                if (exchange.status === 'transmission_failed') throw new Error(exchange.error || 'TX failed');
+                if (exchange.status === 'timeout') break;
+                await new Promise(resolve => setTimeout(resolve, 1000));
+            }
+            status.textContent = 'No NodeInfo reply within 90 seconds. The node may be limiting replies; this does not mean it is offline.';
+        } catch (e) {
+            status.textContent = String(e.message || e);
+        } finally {
+            this._nodeinfoRunning = false;
             if (!dialog.open) dialog.remove();
             else dialog.addEventListener('close', () => dialog.remove(), {once:true});
         }

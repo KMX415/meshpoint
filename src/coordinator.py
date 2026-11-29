@@ -62,6 +62,7 @@ class PipelineCoordinator:
         self._telemetry_repo: Optional[TelemetryRepository] = None
 
         self._last_node_update: dict[str, Any] = {}
+        self.nodeinfo_exchange_service = None
         self._on_packet_callbacks: list[Callable[[Packet], None]] = []
         self._on_location_callbacks: list[
             Callable[[Optional[float], Optional[float], Optional[float]], None]
@@ -411,6 +412,11 @@ class PipelineCoordinator:
             logger.exception("Failed to store packet %s", packet.packet_id)
 
     async def _update_node(self, packet: Packet) -> None:
+        service = self.nodeinfo_exchange_service
+        if service is not None and not service.nodeinfo_exchanges.observe(
+                packet, service.source_node_id, self._crypto):
+            packet.nodeinfo_metadata_accepted = False
+            return
         decoder = (
             self._router.meshtastic_decoder
             if packet.protocol == Protocol.MESHTASTIC
