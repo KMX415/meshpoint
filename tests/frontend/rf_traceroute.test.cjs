@@ -10,7 +10,7 @@ function fixture(packets) {
     const requests = [];
     let shown = null;
     function element(tag) {
-        const e = {tag, style: {}, children: [], open: false, value: '',
+        const e = {tag, style: {}, dataset: {}, focus() {}, children: [], open: false, value: '',
             append(...items) {this.children.push(...items);},
             appendChild(item) {this.children.push(item); if (tag === 'select' && (this.children.length === 1 || item.selected)) this.value = String(item.value);},
             insertBefore(item) {this.children.push(item);},
@@ -56,7 +56,7 @@ test('MQTT or stale replies time out', async () => {
     const f = fixture([{...reply, via_mqtt: true}, {...reply, timestamp: new Date(0).toISOString()}]);
     await f.cards._runTraceroute('abcdef01');
     assert.equal(f.shown(), null);
-    assert.ok(f.elements.some(e => e.textContent === 'Traceroute timed out (60 s)'));
+    assert.ok(f.elements.some(e => e.textContent?.includes('No RF response within 60 seconds')));
     assert.equal(f.cards._traceRunning, false);
 });
 test('unsupported native TX does not send', async () => {
