@@ -234,13 +234,35 @@ class NodeCards {
         if (this._traceRunning || !this._tracerouteEnabled || this._isLocal({node_id: destination})) return;
         this._traceRunning = true;
         const dialog = document.createElement('dialog');
-        dialog.style.cssText = 'background:#172231;color:#e5e7eb;border:1px solid #64748b;border-radius:8px;padding:24px;max-width:90vw';
+        dialog.className = 'nc-trace-dialog';
+        dialog.setAttribute('aria-labelledby', 'nc-trace-title');
+        const heading = document.createElement('h2');
+        heading.id = 'nc-trace-title';
+        heading.textContent = 'Traceroute';
+        const target = document.createElement('p');
+        target.className = 'nc-trace-target';
+        const node = this._nodes.find(n => n.node_id === destination);
+        target.textContent = node?.display_name || node?.long_name || node?.short_name || destination;
+        const identity = document.createElement('span');
+        identity.className = 'nc-trace-id';
+        identity.textContent = destination;
+        if (target.textContent !== destination) target.append(identity);
+        const fields = document.createElement('div');
+        fields.className = 'nc-trace-fields';
+        const actions = document.createElement('div');
+        actions.className = 'nc-trace-actions';
         const status = document.createElement('p');
-        status.textContent = 'Sending traceroute to ' + destination + '…';
+        status.className = 'nc-trace-status';
+        status.setAttribute('role', 'status');
+        status.setAttribute('aria-live', 'polite');
+        status.textContent = 'Loading available channels…';
         const close = document.createElement('button');
         close.textContent = 'Close';
+        close.className = 'nc-trace-button';
+        close.type = 'button';
         close.onclick = () => dialog.close();
-        dialog.append(status, close);
+        actions.append(close);
+        dialog.append(heading, target, fields, status, actions);
         document.body.appendChild(dialog);
         dialog.showModal();
         const norm = v => String(v || '').replace(/^!/, '').toLowerCase();
@@ -251,7 +273,7 @@ class NodeCards {
             const channels = (await channelResponse.json()).filter(c => c.protocol === 'meshtastic');
             if (!dialog.open) return;
             const channel = document.createElement('select');
-            channel.setAttribute('aria-label', 'Channel');
+            channel.id = 'nc-trace-channel';
             for (const c of channels) {
                 const option = document.createElement('option');
                 option.value = c.channel;
@@ -259,21 +281,30 @@ class NodeCards {
                 channel.appendChild(option);
             }
             const hops = document.createElement('select');
-            hops.setAttribute('aria-label', 'Hop limit');
+            hops.id = 'nc-trace-hops';
             for (let i = 0; i <= 7; i++) {
                 const option = document.createElement('option');
                 option.value = i;
-                option.textContent = i + ' hops';
+                option.textContent = i === 0 ? 'Direct only (0 hops)' : i + (i === 1 ? ' hop' : ' hops');
                 option.selected = i === 3;
                 hops.appendChild(option);
             }
             const send = document.createElement('button');
             send.textContent = 'Start traceroute';
+            send.type = 'button';
+            send.className = 'nc-trace-button nc-trace-button--primary';
             send.disabled = !channels.length;
-            dialog.insertBefore(channel, close);
-            dialog.insertBefore(hops, close);
-            dialog.insertBefore(send, close);
-            status.textContent = 'Choose a channel and hop limit';
+            for (const [text, control] of [['Channel', channel], ['Hop limit', hops]]) {
+                const label = document.createElement('label');
+                label.htmlFor = control.id;
+                const caption = document.createElement('span');
+                caption.textContent = text;
+                label.append(caption, control);
+                fields.append(label);
+            }
+            actions.append(send);
+            status.textContent = channels.length ? 'Choose a channel and hop limit. Results may take up to 60 seconds.' : 'No Meshtastic channels available. Close this window and check your channel configuration.';
+            if (channels.length) channel.focus();
             const confirmed = await new Promise(resolve => {
                 send.onclick = () => resolve(true);
                 dialog.addEventListener('close', () => resolve(false), {once: true});
@@ -282,6 +313,9 @@ class NodeCards {
             send.disabled = true;
             channel.disabled = true;
             hops.disabled = true;
+            send.textContent = 'Traceroute in progress';
+            status.textContent = 'Sending traceroute…';
+            dialog.dataset.state = 'waiting';
             started = Date.now();
             const query = new URLSearchParams({channel: channel.value, hop_limit: hops.value});
             const tx = await fetch('/api/messages/traceroute/' + encodeURIComponent(destination) + '?' + query, {method:'POST'});
@@ -289,7 +323,7 @@ class NodeCards {
             if (!tx.ok || !result.success) throw new Error(result.error || result.detail || 'TX failed');
             const requestId = parseInt(result.packet_id, 16);
             this._localNodeId = norm(result.source_id);
-            status.textContent = 'Waiting for response… (' + result.packet_id + ')';
+            status.textContent = 'Request sent. Waiting for an RF response…';
             while (dialog.open && Date.now() - started < 60000) {
                 const rx = await fetch('/api/packets/by-source/' + encodeURIComponent(norm(destination)) + '?limit=100');
                 if (!rx.ok) throw new Error('Packet lookup failed');
@@ -308,9 +342,14 @@ class NodeCards {
                 }
                 await new Promise(resolve => setTimeout(resolve, 1000));
             }
-            status.textContent = 'Traceroute timed out (60 s)';
+            if (dialog.open) {
+                dialog.dataset.state = 'warning';
+                status.textContent = 'No RF response within 60 seconds. Close this window to try again.';
+                send.textContent = 'No response';
+            }
         } catch (e) {
-            status.textContent = String(e.message || e);
+            dialog.dataset.state = 'error';
+            status.textContent = 'Traceroute could not complete: ' + String(e.message || e) + '. Close this window to try again.';
         } finally {
             this._traceRunning = false;
             if (!dialog.open) dialog.remove();
@@ -464,8 +503,10 @@ class NodeCards {
             </div>
             ${signal}
             ${telemetry}
+            <div class="nc-card__footer">
             ${meta}
-            ${this._tracerouteEnabled && proto === 'meshtastic' && !this._isLocal(n) && /^[!]?([0-9a-f]{8})$/i.test(n.node_id) ? '<button type="button" class="nc-chip" data-traceroute>Traceroute</button>' : ''}
+            ${this._tracerouteEnabled && proto === 'meshtastic' && !this._isLocal(n) && /^[!]?([0-9a-f]{8})$/i.test(n.node_id) ? '<button type="button" class="nc-trace-trigger" data-traceroute>Traceroute</button>' : ''}
+            </div>
         </div>`;
     }
 

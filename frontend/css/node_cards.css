@@ -322,3 +322,75 @@
 .nc-chip--good .nc-bar.active { background: #4ecdc4; }
 .nc-chip--fair .nc-bar.active { background: #ffd54f; }
 .nc-chip--poor .nc-bar.active { background: #ff5252; }
+
+.nc-card__footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 0.3rem;
+    padding-top: 0.3rem;
+    border-top: 1px solid var(--border);
+}
+.nc-card__footer .nc-card__row--meta {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+/* Traceroute controls share the dashboard palette and native dialog focus. */
+.nc-trace-trigger {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    min-height: 32px;
+    padding: 4px 8px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-secondary);
+    font-family: inherit;
+    font-size: 0.75rem;
+    font-weight: 600;
+    cursor: pointer;
+}
+.nc-trace-trigger:hover { color: var(--accent-cyan); background: var(--bg-card); border-color: var(--border); }
+@media (pointer: coarse) { .nc-trace-trigger { min-height: 44px; } }
+.nc-trace-dialog {
+    box-sizing: border-box;
+    width: min(460px, calc(100vw - 32px));
+    max-height: calc(100dvh - 32px);
+    margin: auto;
+    padding: 24px;
+    overflow-y: auto;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--bg-primary);
+    color: var(--text-primary);
+    font-family: inherit;
+}
+.nc-trace-dialog::backdrop { background: rgb(0 0 0 / 65%); }
+.nc-trace-dialog h2 { margin: 0 0 8px; font-size: 1.2rem; font-weight: 600; }
+.nc-trace-target { margin: 0 0 24px; overflow-wrap: anywhere; line-height: 1.5; }
+.nc-trace-id { display: block; color: var(--text-secondary); font-family: var(--font-mono); font-size: 0.8rem; }
+.nc-trace-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
+.nc-trace-fields label { display: grid; gap: 8px; min-width: 0; font-size: 0.85rem; }
+.nc-trace-fields select {
+    width: 100%; min-width: 0; min-height: 44px; padding: 8px;
+    border: 1px solid var(--border); border-radius: var(--radius-sm);
+    background: var(--bg-card); color: var(--text-primary); font: inherit;
+}
+.nc-trace-status { min-height: 3em; margin: 20px 0; color: var(--text-secondary); font-size: 0.85rem; line-height: 1.5; overflow-wrap: anywhere; }
+.nc-trace-dialog[data-state="warning"] .nc-trace-status { color: var(--accent-amber); }
+.nc-trace-dialog[data-state="error"] .nc-trace-status { color: var(--accent-red); }
+.nc-trace-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 12px; padding-top: 16px; border-top: 1px solid var(--border); }
+.nc-trace-button { min-height: 44px; padding: 8px 16px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-card); color: var(--text-primary); font: inherit; font-size: 0.85rem; cursor: pointer; }
+.nc-trace-button--primary { background: var(--accent-cyan); color: var(--bg-primary); border-color: var(--accent-cyan); font-weight: 600; }
+.nc-trace-button:hover:not(:disabled) { filter: brightness(1.15); }
+.nc-trace-button:disabled, .nc-trace-fields select:disabled { opacity: 0.65; cursor: default; }
+.nc-trace-trigger:focus-visible, .nc-trace-button:focus-visible, .nc-trace-fields select:focus-visible { outline: 2px solid var(--accent-cyan); outline-offset: 3px; }
+@media (max-width: 400px) {
+    .nc-trace-dialog { padding: 20px; }
+    .nc-trace-fields { grid-template-columns: 1fr; }
+}
