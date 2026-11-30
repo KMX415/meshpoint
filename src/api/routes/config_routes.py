@@ -39,6 +39,7 @@ from src.radio.presets import (
     preset_from_params,
 )
 from src.transmit.duty_cycle import resolve_max_duty_percent
+from src.transmit.meshcore_channel_sync import meshcore_channel_secret
 
 logger = logging.getLogger(__name__)
 
@@ -228,7 +229,11 @@ async def get_config(claims: SessionClaims = Depends(require_auth)):
     if not mc_status["connected"] and not tx.enabled:
         mc_status["status_note"] = "transmit_disabled"
     mc_status["channel_keys"] = [
-        {"name": name, "key_hex": _meshcore_key_hex_for_response(key)}
+        {
+            "name": name,
+            "key_hex": _meshcore_key_hex_for_response(key),
+            "key_unavailable": meshcore_channel_secret(key) is None,
+        }
         for name, key in (_config.meshcore.channel_keys.items() if _config else [])
     ]
     mc_status['tx_enabled'] = _config.meshcore.tx_enabled
@@ -657,14 +662,16 @@ class McChannelsUpdate(BaseModel):
     channels: list[McChannelEntry]
 
 
-def _meshcore_key_hex_for_response(key_hex: str) -> str:
+def _meshcore_key_hex_for_response(key_hex: object) -> str:
     """Coerce known-bad stored keys for GET /api/config (non-fatal)."""
-    raw = (key_hex or "").strip().lower()
+    # Unquoted all-digit YAML keys load as int; show the digits so they can be re-saved.
+    text = "" if key_hex is None else str(key_hex)
+    raw = text.strip().lower()
     if not raw or raw == MESHCORE_LEGACY_ZERO_KEY_HEX:
         return MESHCORE_ZERO_KEY_HEX
     if len(raw) == MESHCORE_CHANNEL_KEY_BYTES * 4 and set(raw) <= {"0"}:
         return MESHCORE_ZERO_KEY_HEX
-    return (key_hex or "").strip()
+    return text.strip()
 
 
 def _normalize_meshcore_key_hex(key_hex: str, *, channel_name: str) -> str:
