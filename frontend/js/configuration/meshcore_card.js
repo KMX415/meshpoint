@@ -296,6 +296,7 @@ class MeshcoreConfigCard {
                                placeholder="32-char hex (empty = hashtag)" />
                         <button class="ch-table__reveal" type="button"
                                 title="Show/hide key">&#128065;</button>
+                        ${ch.key_unavailable ? '<small>Channel unavailable. Enter its 32-character hex key.</small>' : ''}
                     </td>
                 </tr>
             `;

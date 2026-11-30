@@ -62,6 +62,11 @@ class TestMeshcoreChannelKeyLoading(unittest.TestCase):
 
 
 class TestMeshcoreChannelKeyStartup(unittest.TestCase):
+    def _meshcore_rows(self, client):
+        response = client.get("/api/config")
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()["meshcore"]["channel_keys"]
+
     def test_dashboard_survives_bad_meshcore_keys_and_recovers_after_edit(self):
         private = bytes(range(16))
         valid_mt = base64.b64encode(private).decode()
@@ -99,16 +104,28 @@ class TestMeshcoreChannelKeyStartup(unittest.TestCase):
                     self.assertNotIn("BadHex", crypto._meshcore_keys)
                     self.assertNotIn("Digits", crypto._meshcore_keys)
 
-                    channels = [
-                        {"name": "BadHex", "key_hex": VALID_MC_HEX},
-                        {"name": "Digits", "key_hex": ALL_DIGIT_HEX},
-                        {"name": "GoodMc", "key_hex": VALID_MC_HEX},
-                    ]
+                    rows = self._meshcore_rows(client)
+                    self.assertEqual([row["name"] for row in rows], ["BadHex", "Digits", "GoodMc"])
+                    self.assertEqual(rows[1]["key_hex"], ALL_DIGIT_HEX)
+                    self.assertEqual(
+                        [row["key_unavailable"] for row in rows], [True, True, False]
+                    )
+
+                    # Repair like the UI: keep shown values, retype only the bad hex.
+                    channels = [{"name": row["name"], "key_hex": row["key_hex"]} for row in rows]
+                    channels[0]["key_hex"] = VALID_MC_HEX
                     response = client.put("/api/config/meshcore/channels", json={"channels": channels})
                     self.assertEqual(response.status_code, 200, response.text)
                     self.assertEqual(crypto._meshcore_keys["BadHex"], bytes.fromhex(VALID_MC_HEX))
                     self.assertEqual(crypto._meshcore_keys["Digits"], bytes.fromhex(ALL_DIGIT_HEX))
                     self.assertEqual(crypto.get_channel_key("Working"), private)
+                    rows = self._meshcore_rows(client)
+                    self.assertEqual(
+                        [row["key_unavailable"] for row in rows], [False, False, False]
+                    )
+                    self.assertEqual(
+                        load_config(str(path)).meshcore.channel_keys["Digits"], ALL_DIGIT_HEX
+                    )
                 output = " ".join(logs.output)
                 self.assertIn("BadHex", output)
                 self.assertIn("Digits", output)
