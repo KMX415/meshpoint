@@ -383,6 +383,13 @@ async def update_transmit(
     updates: dict = {}
     relay_updates: dict = {}
     tx = _config.transmit
+    from src.radio.additional_regions import validate_tx_power
+    target_enabled = req.enabled if req.enabled is not None else tx.enabled
+    if target_enabled:
+        try:
+            validate_tx_power(_config.radio.region, req.tx_power_dbm if req.tx_power_dbm is not None else tx.tx_power_dbm)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
     relay = _config.relay
     restart_needed = False
 
@@ -560,6 +567,25 @@ async def update_radio(
         updates["frequency_mhz"] = req.frequency_mhz
     elif req.region and req.region in REGION_DEFAULTS and "frequency_mhz" not in updates:
         updates["frequency_mhz"] = REGION_DEFAULTS[req.region]["frequency_mhz"]
+
+    from src.radio.additional_regions import ADDITIONAL_REGIONS
+    target_region = updates.get("region", radio.region)
+    if target_region in ADDITIONAL_REGIONS:
+        from src.radio.additional_regions import validate_tx_power
+        if _config.transmit.enabled:
+            try:
+                validate_tx_power(target_region, _config.transmit.tx_power_dbm)
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from exc
+        from src.hal.concentrator_config import ConcentratorChannelPlan
+        try:
+            ConcentratorChannelPlan.from_radio_config(
+                target_region, updates.get("frequency_mhz", radio.frequency_mhz),
+                updates.get("spreading_factor", radio.spreading_factor),
+                updates.get("bandwidth_khz", radio.bandwidth_khz),
+            )
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(400, str(exc)) from exc
 
     if updates:
         for key, val in updates.items():

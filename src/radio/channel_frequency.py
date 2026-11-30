@@ -15,6 +15,8 @@ from __future__ import annotations
 
 from typing import Optional
 
+from src.radio.additional_regions import ADDITIONAL_REGIONS
+
 # (freqStart, freqEnd) in MHz from firmware regions[] (spacing=0, padding=0).
 _REGION_BAND_MHZ: dict[str, tuple[float, float]] = {
     "US": (902.0, 928.0),
@@ -25,6 +27,8 @@ _REGION_BAND_MHZ: dict[str, tuple[float, float]] = {
     "KR": (920.0, 923.0),
     "SG_923": (917.0, 925.0),
 }
+
+_REGION_BAND_MHZ.update({r: (v[0], v[1]) for r, v in ADDITIONAL_REGIONS.items()})
 
 # Firmware DisplayFormatters::getModemPresetDisplayName (useShortName=false).
 # Kept separate from src.radio.presets UI labels (e.g. LONG_MODERATE -> LongMod).
@@ -94,6 +98,9 @@ def resolve_frequency_mhz(
         return 0.0
     num_slots = round((freq_end - freq_start) / freq_slot_width)
     if num_slots <= 0:
+        return 0.0
+
+    if region in ADDITIONAL_REGIONS and (channel_num is not None and (not isinstance(channel_num, int) or channel_num < 0)):
         return 0.0
 
     if channel_num:

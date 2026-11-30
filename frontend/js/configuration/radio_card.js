@@ -361,6 +361,10 @@ class RadioConfigEditCard {
             IN:     { start: 865.0, end: 867.0 },
             KR:     { start: 920.0, end: 923.0 },
             SG_923: { start: 917.0, end: 925.0 },
+            MY_919: { start: 919.0, end: 924.0 },
+            JP:     { start: 920.5, end: 923.5 },
+            TW:     { start: 920.0, end: 925.0 },
+            TH:     { start: 920.0, end: 925.0 },
         };
         return bands[regionId] || null;
     }

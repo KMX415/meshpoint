@@ -11,6 +11,7 @@ from typing import Optional
 import yaml
 
 from src.version import __version__
+from src.radio.additional_regions import ADDITIONAL_REGIONS, validate_frequency
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +39,9 @@ _REGION_DEFAULT_FREQ: dict[str, float] = {
     "SG_923": 923.0,
 }
 
+
+_REGION_FREQ_START.update({r: v[0] for r, v in ADDITIONAL_REGIONS.items()})
+_REGION_DEFAULT_FREQ.update({r: v[2] for r, v in ADDITIONAL_REGIONS.items()})
 
 @dataclass
 class RadioConfig:
@@ -394,7 +398,7 @@ class AppConfig:
     metrics: MetricsConfig = field(default_factory=MetricsConfig)
 
 
-def _resolve_radio_frequency(radio: "RadioConfig") -> None:
+def _resolve_radio_frequency(radio: "RadioConfig", channel_name: str = "LongFast") -> None:
     """Resolve radio.frequency_mhz at startup.
 
     Priority (first match wins):
@@ -402,6 +406,16 @@ def _resolve_radio_frequency(radio: "RadioConfig") -> None:
     2. slot set in YAML           -> compute from slot + bandwidth + region
     3. neither set                -> regional default frequency
     """
+    if radio.region in ADDITIONAL_REGIONS:
+        from src.radio.channel_frequency import resolve_frequency_mhz
+        if radio.frequency_mhz is None:
+            radio.frequency_mhz = resolve_frequency_mhz(
+                region=radio.region, channel_num=radio.slot or 0,
+                bandwidth_khz=radio.bandwidth_khz, channel_name=channel_name,
+                modem_preset="LONG_FAST",
+            )
+        validate_frequency(radio.region, radio.frequency_mhz, radio.bandwidth_khz)
+        return
     if radio.frequency_mhz is not None:
         return
     if radio.slot is not None:
@@ -546,7 +560,7 @@ def load_config(config_path: Optional[str] = None) -> AppConfig:
 
     local = config_path or os.environ.get("CONCENTRATOR_CONFIG", "config/local.yaml")
     _apply_yaml(cfg, _validated_config_path(local))
-    _resolve_radio_frequency(cfg.radio)
+    _resolve_radio_frequency(cfg.radio, cfg.meshtastic.primary_channel_name)
     from src.radio.pimesh_runtime import configure_runtime
     configure_runtime(cfg)
 

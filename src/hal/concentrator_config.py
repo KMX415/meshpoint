@@ -16,6 +16,8 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 
+from src.radio.additional_regions import ADDITIONAL_REGIONS, validate_frequency
+
 logger = logging.getLogger(__name__)
 
 _REGION_DEFAULTS_HZ: dict[str, int] = {
@@ -35,6 +37,9 @@ _REGION_BAND_LIMITS_HZ: dict[str, tuple[int, int]] = {
     "KR": (920_000_000, 923_000_000),
     "SG_923": (917_000_000, 925_000_000),
 }
+
+_REGION_DEFAULTS_HZ.update({r: int(v[2] * 1e6) for r, v in ADDITIONAL_REGIONS.items()})
+_REGION_BAND_LIMITS_HZ.update({r: (int(v[0] * 1e6), int(v[1] * 1e6)) for r, v in ADDITIONAL_REGIONS.items()})
 
 _NARROW_BAND_REGIONS: set[str] = {"EU_868"}
 
@@ -70,6 +75,16 @@ class ConcentratorChannelPlan:
         SF, and BW all match defaults.  Otherwise builds a plan that
         respects the caller's spreading_factor and bandwidth_khz.
         """
+        if region in ADDITIONAL_REGIONS:
+            validate_frequency(region, frequency_mhz, bandwidth_khz)
+            if spreading_factor not in range(7, 13):
+                raise ValueError("New gateway regions support SF7-SF12")
+            plan = _build_narrow_plan(int(frequency_mhz * 1e6), spreading_factor, bandwidth_khz)
+            low, high = _REGION_BAND_LIMITS_HZ[region]
+            for channel in plan.multi_sf_channels:
+                channel.enabled = channel.enabled and low + 62_500 <= channel.frequency_hz <= high - 62_500
+            return plan
+
         freq_hz = int(frequency_mhz * 1_000_000)
 
         if not region:
@@ -90,7 +105,7 @@ class ConcentratorChannelPlan:
         if freq_hz != default_hz:
             band_min, band_max = _REGION_BAND_LIMITS_HZ[region]
             if not (band_min <= freq_hz <= band_max):
-                other_defaults = {v for v in _REGION_DEFAULTS_HZ.values()}
+                other_defaults = {v for r, v in _REGION_DEFAULTS_HZ.items() if r not in ADDITIONAL_REGIONS}
                 if freq_hz in other_defaults:
                     logger.warning(
                         "Frequency %.3f MHz belongs to another region, "
@@ -118,6 +133,8 @@ class ConcentratorChannelPlan:
     @classmethod
     def for_region(cls, region: str) -> ConcentratorChannelPlan:
         """Return the default LongFast channel plan for a Meshtastic region."""
+        if region in ADDITIONAL_REGIONS:
+            return cls.from_radio_config(region, ADDITIONAL_REGIONS[region][2])
         factories = {
             "US": cls.meshtastic_us915_default,
             "EU_868": cls.meshtastic_eu868_default,
