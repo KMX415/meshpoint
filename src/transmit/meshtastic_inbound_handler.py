@@ -6,6 +6,7 @@ import logging
 
 from src.models.packet import Packet, PacketType, Protocol
 from src.transmit.tx_service import TxService
+from src.radio.receive_policy import permits_packet_tx
 
 logger = logging.getLogger(__name__)
 
@@ -18,6 +19,8 @@ class MeshtasticInboundHandler:
         self._our_node_hex = f"{our_node_id:08x}"
 
     async def handle(self, packet: Packet) -> None:
+        if not permits_packet_tx(packet):
+            return
         if packet.protocol != Protocol.MESHTASTIC or not packet.decrypted:
             return
         if packet.source_id.lower() == self._our_node_hex:
@@ -94,6 +97,8 @@ class MeshtasticInboundHandler:
 
 def should_handle_inbound(packet: Packet, our_node_hex: str) -> bool:
     """True when the packet is a decrypted Meshtastic frame to our node."""
+    if not permits_packet_tx(packet):
+        return False
     if packet.protocol != Protocol.MESHTASTIC or not packet.decrypted:
         return False
     if packet.source_id.lower() == our_node_hex:

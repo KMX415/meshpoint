@@ -368,6 +368,12 @@ class PipelineCoordinator:
             logger.exception("Pipeline error")
 
     async def _process_capture(self, raw: RawCapture) -> None:
+        if raw.capture_source == "concentrator":
+            from src.radio.receive_policy import permits_packet_tx
+            if not permits_packet_tx(raw):
+                # The shared decoder can learn node keys. Passive networks must not
+                # mutate that state, even before callbacks and exports are considered.
+                return
         # Match bare "meshcore_usb" and labelled forms (meshcore_usb_868, …)
         # so Wave B multi-companion tags still hit the event adapter.
         if self._is_meshcore_usb_capture(raw.capture_source):
@@ -387,6 +393,13 @@ class PipelineCoordinator:
             return
 
         packet.capture_source = raw.capture_source
+        packet.receive_origin = raw.receive_origin
+        if raw.capture_source == "concentrator":
+            from src.radio.receive_policy import permits_packet_tx
+            if not permits_packet_tx(packet):
+                # Per-listener counters remain local to the capture source. Do not feed
+                # these observations into main-network node state, callbacks or exports.
+                return
         await self._store_packet(packet)
         self._notify_callbacks(packet)
         await self._relay.process_packet(packet)

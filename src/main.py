@@ -53,6 +53,7 @@ def _add_concentrator_source(coordinator: PipelineCoordinator, config) -> None:
                 spi_path=config.capture.concentrator_spi_device,
                 syncword=config.radio.sync_word,
                 radio_config=config.radio,
+                additional_receive=config.additional_receive,
                 sx1261_spi_path=config.radio.sx1261_spi_path,
             )
         )

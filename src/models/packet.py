@@ -50,6 +50,7 @@ class RawCapture:
     meshtastic_api_packet: Optional[dict[str, Any]] = None
     # Local receive provenance only; not a Meshtastic channel index.
     if_chain: int = -1
+    receive_origin: Any = None
 
 
 @dataclass
@@ -94,6 +95,7 @@ class Packet:
 
     signal: Optional[SignalMetrics] = None
     capture_source: str = "unknown"
+    receive_origin: Any = None
     timestamp: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
     @property
