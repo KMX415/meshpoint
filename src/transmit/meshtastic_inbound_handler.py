@@ -30,6 +30,10 @@ class MeshtasticInboundHandler:
         if dest != self._our_node_hex:
             return
 
+        if packet.packet_type == PacketType.NODEINFO:
+            await self._tx.reply_nodeinfo(packet)
+            return
+
         if packet.packet_type == PacketType.TRACEROUTE:
             if (packet.decoded_payload or {}).get("request_id"):
                 logger.debug("Received traceroute response")

@@ -101,10 +101,9 @@ Node platforms reject these controls. No new remote-management or MQTT bridge is
   valid US slot 27, rejection of the incompatible slot 6 combination, save dispatch,
   stale-preview invalidation, and desktop/mobile overflow checks passed.
 - Initial software validation did not include hardware; the later hardware findings are recorded below.
-- This branch predates the node-info exchange and traceroute UI additions on RC. Before
-  eventual integration, review those combined paths and add the same direct TX guard to
-  any newly introduced packet-triggered reply entry points. The pre-decode pipeline gate
-  already rejects passive packets before callbacks, but does not replace that integration review.
+- The node-info exchange integration is now included on this separate branch with
+  the same guarded-reply contract as the other automatic responses. PR CI also checks
+  the combined tree against the newer traceroute UI on RC.
 
 
 ## TX-enabled receive lifecycle regression
@@ -146,3 +145,22 @@ TX gain and both early/late reset orderings. The CI-equivalent suite passes with
 - Local evidence: `meshpoint-164-rx-lifecycle-fix.json` in the private validation
   directory. No device identifiers, keys, or captured message contents belong in
   upstream reports. The branch remains separate and unmerged.
+
+
+### Node-info integration follow-up
+
+The existing #171 implementation was applied from a19dc457 onto this separate
+branch. Legitimate test captures now carry trusted main-network provenance.
+`reply_nodeinfo` uses the existing guarded-reply mechanism, including propagation
+of the triggering capture to the native queue and worker rechecks. No isolation
+rule or channel-key fallback was relaxed.
+
+Focused coverage: 126 Python tests and 10 frontend tests passed. Public/private
+main-network replies remain valid; receive-only, unknown, missing, revoked and
+retuned provenance is rejected. Native queue/worker invalidation prevents HAL
+send and airtime accounting; a later manual request still works after its normal
+cooldown. Eight regression cases failed before the guard was applied.
+
+This follow-up is software validation only. The earlier hardware results apply
+to 16f44ec6; no deployment or RF test was performed for this integration change.
+PR #189 remains outside RC, and #134 remains held.

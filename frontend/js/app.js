@@ -167,6 +167,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     const nodeDrawer = new NodeDrawer('node-drawer', {
         onSendMessage: (node) => _openMessagingForNode(node),
+        canNodeInfo: (node) => !window.meshpointReadOnly && nodeCards._nodeinfoEnabled && !nodeCards._isLocal(node),
+        onNodeInfo: (node) => nodeCards._runNodeInfo(node.node_id),
         canTraceroute: (node) => nodeCards._tracerouteEnabled && !nodeCards._isLocal(node),
         onTraceroute: (node) => { if (!nodeCards._isLocal(node)) nodeCards._runTraceroute(node.node_id); },
         traceOptions: () => {

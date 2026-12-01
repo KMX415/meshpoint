@@ -17,3 +17,5 @@ are unreleased; their presence here does not mean Stable contains them.
 | Diagnose a problem | [Common errors](COMMON-ERRORS.md), [troubleshooting](TROUBLESHOOTING.md), [FAQ](FAQ.md) |
 | Review changes and known limitations | [Changelog](CHANGELOG.md), [v0.8.0 overview](plans/v0.8.0-release.md) |
 | Contribute UI or report a vulnerability | [Design system](DESIGN-SYSTEM.md), [security policy](../.github/SECURITY.md) |
+
+Direct Meshtastic RF requests: [NodeInfo exchange and API](NODEINFO-EXCHANGE.md).

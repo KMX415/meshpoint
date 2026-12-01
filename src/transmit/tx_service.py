@@ -10,6 +10,7 @@ import asyncio
 import hashlib
 import logging
 import random
+import re
 import secrets
 import time
 from dataclasses import dataclass
@@ -17,6 +18,7 @@ from typing import Optional
 
 from src.models.packet import Protocol
 from src.transmit.duty_cycle import DutyCycleTracker
+from src.transmit.nodeinfo_exchange import NodeInfoExchanges
 from src.transmit.reply_hop_policy import MeshtasticReplyHopPolicy
 
 from src.radio.receive_policy import guarded_reply, permits_packet_tx, trigger_packet
@@ -104,6 +106,7 @@ class TxService:
         # heard the contact (fork f6b2bcd / 55950c8).
         self._node_repo = node_repo
         self._serial_sources = serial_sources or []
+        self.nodeinfo_exchanges = NodeInfoExchanges()
 
     @property
     def meshtastic_enabled(self) -> bool:
@@ -184,6 +187,89 @@ class TxService:
             return SendResult(
                 success=False, error=f"Unknown protocol: {protocol}"
             )
+
+    @property
+    def nodeinfo_exchange_enabled(self) -> bool:
+        return self.traceroute_enabled
+
+    async def request_nodeinfo(self, destination, channel=0, hop_limit=None) -> SendResult:
+        if not self.nodeinfo_exchange_enabled:
+            return SendResult(False, error="Native RF NodeInfo exchange unavailable", status="unsupported")
+        if isinstance(destination, str) and not re.fullmatch(r"!?[0-9a-fA-F]{8}", destination):
+            return SendResult(False, error="Invalid NodeInfo destination")
+        dest = self._resolve_destination(destination, Protocol.MESHTASTIC)
+        hops = self._config.hop_limit if hop_limit is None else hop_limit
+        if type(dest) is not int or dest in RESERVED_NODE_IDS or dest == self._source_node_id or not 0 < dest <= 0xffffffff:
+            return SendResult(False, error="Invalid NodeInfo destination")
+        if type(channel) is not int or not 0 <= channel <= 7 or type(hops) is not int or not 0 <= hops <= 7:
+            return SendResult(False, error="Invalid channel or hop limit")
+        try:
+            channel_hash, key = self._resolve_channel(channel)
+        except ValueError:
+            return SendResult(False, error="Channel unavailable; check its configuration")
+        if key is None:
+            return SendResult(False, error="Channel key unavailable")
+        packet_id = self._next_packet_id()
+        request_id = f"{packet_id:08x}"
+        try:
+            self.nodeinfo_exchanges.begin(request_id, f"{dest:08x}", channel_hash, key)
+        except ValueError as exc:
+            return SendResult(False, error=str(exc), status="rate_limited")
+        try:
+            result = await self._send_nodeinfo_exchange(dest, packet_id, key, channel_hash, hops)
+        except asyncio.CancelledError:
+            self.nodeinfo_exchanges.fail(request_id, "NodeInfo transmission interrupted")
+            raise
+        except Exception:
+            self.nodeinfo_exchanges.fail(request_id, "NodeInfo transmission failed")
+            return SendResult(False, packet_id=request_id, error="NodeInfo transmission failed", status="transmission_failed")
+        if not result.success:
+            self.nodeinfo_exchanges.fail(request_id, result.error)
+        result.status = self.nodeinfo_exchanges.status(request_id)['status']
+        return result
+
+    async def _send_nodeinfo_exchange(self, dest, packet_id, key, channel_hash, hops, request_id=0):
+        builder = self._get_builder()
+        if builder is None:
+            return SendResult(False, packet_id=f"{packet_id:08x}", error="NodeInfo builder unavailable")
+        frame = builder.build_nodeinfo_exchange(
+            self._source_node_id, dest, packet_id, long_name=self._config.long_name,
+            short_name=self._config.short_name, hw_model=HW_MODEL_PORTDUINO,
+            public_key=self._crypto.public_key, channel_key=key, channel_hash=channel_hash,
+            hop_limit=hops, request_id=request_id)
+        if frame is None:
+            return SendResult(False, packet_id=f"{packet_id:08x}", error="NodeInfo build failed")
+        return await self._send_built_packet(frame, packet_id, label="NodeInfo exchange")
+
+    @guarded_reply
+    async def reply_nodeinfo(self, packet) -> None:
+        tracker = self.nodeinfo_exchanges
+        data = packet.decoded_payload or {}
+        if (not self.nodeinfo_exchange_enabled or not tracker.native_nodeinfo(packet)
+                or not data.get('want_response') or data.get('request_id')
+                or packet.destination_id.lower() != f"{self._source_node_id:08x}"
+                or packet.source_id.lower() == f"{self._source_node_id:08x}"):
+            return
+        try:
+            dest, request_id = int(packet.source_id, 16), int(packet.packet_id, 16)
+        except (ValueError, TypeError):
+            return
+        if not 0 < dest < 0xffffffff or not 0 < request_id <= 0xffffffff:
+            return
+        if data.get("id") and data["id"].lower().lstrip("!") != packet.source_id.lower():
+            return
+        index = packet.matched_channel_index
+        if type(index) is not int or not 0 <= index <= 7:
+            return  # No fallback for PKI, unknown channels or companion captures.
+        try:
+            _, key = self._resolve_channel(index)
+        except ValueError:
+            return
+        if key is None or not tracker.permit_reply(packet):
+            return
+        hops, _ = self._reply_hop_fields(packet, self._config.hop_limit)
+        await self._send_nodeinfo_exchange(dest, self._next_packet_id(), key,
+                                           packet.channel_hash, hops, request_id)
 
     async def send_nodeinfo(
         self,

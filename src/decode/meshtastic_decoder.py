@@ -371,6 +371,8 @@ class MeshtasticDecoder:
             request_id = int(data_msg.request_id) if data_msg.request_id else 0
 
             decoded, packet_type = dispatch_portnum(portnum, inner)
+            if decoded is not None and packet_type == PacketType.NODEINFO:
+                decoded["want_response"] = bool(data_msg.want_response)
             return decoded, packet_type, bytes(inner) if inner else None, request_id
         except ImportError:
             return (

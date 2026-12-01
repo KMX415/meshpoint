@@ -109,6 +109,25 @@ class MeshtasticPacketBuilder:
         )
         return header + ciphertext
 
+    def build_nodeinfo_exchange(
+        self, source_id: int, dest: int, packet_id: int, *, long_name: str,
+        short_name: str, channel_key: bytes, channel_hash: int,
+        hop_limit: int = 3, request_id: int = 0, public_key: bytes | None = None,
+        hw_model: int = HW_MODEL_PRIVATE_HW,
+    ) -> bytes | None:
+        """Directed channel-encrypted User request or correlated reply."""
+        if channel_key is None:
+            return None
+        payload = self._serialize_user(f"!{source_id:08x}", long_name, short_name, hw_model, public_key)
+        inner = self._serialize_data(PORTNUM_NODEINFO, payload, request_id=request_id)
+        if not request_id:
+            inner += b"\x18\x01"  # Data.want_response, not header want_ack.
+        ciphertext = self._crypto.encrypt_meshtastic(inner, packet_id, source_id, key=channel_key)
+        if ciphertext is None:
+            return None
+        return self._build_header(dest, source_id, packet_id, hop_limit=hop_limit,
+            hop_start=hop_limit, want_ack=False, channel_hash=channel_hash) + ciphertext
+
     def build_routing_ack(
         self,
         source_id: int,

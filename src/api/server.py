@@ -702,6 +702,7 @@ def _setup_inbound_responder(
         relay_manager=coord.relay_manager,
     )
     tx_service.set_telemetry_reply_providers(device_fn, local_fn)
+    coord.nodeinfo_exchange_service = tx_service
     handler = MeshtasticInboundHandler(tx_service, our_node_id)
 
     def on_packet(packet: Packet) -> None:

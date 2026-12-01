@@ -125,6 +125,28 @@ async def send_message(
 
 
 
+@router.post("/nodeinfo/{destination}")
+async def request_nodeinfo(destination: str, channel: int = 0, hop_limit: Optional[int] = None,
+                           _claims: SessionClaims = Depends(require_admin)):
+    if _tx_service is None:
+        raise HTTPException(503, "Transmit service not available")
+    result = await _tx_service.request_nodeinfo(destination, channel, hop_limit)
+    return {"success": result.success, "request_id": result.packet_id,
+            "status": "rejected" if not result.success and result.status == "sent" else result.status,
+            "error": result.error}
+
+
+@router.get("/nodeinfo/status/{request_id}")
+async def nodeinfo_exchange_status(request_id: str,
+                                  _claims: SessionClaims = Depends(require_admin)):
+    if _tx_service is None:
+        raise HTTPException(503, "Transmit service not available")
+    result = _tx_service.nodeinfo_exchanges.status(request_id.lower())
+    if result is None:
+        raise HTTPException(404, "NodeInfo request unknown or expired")
+    return result
+
+
 @router.post("/traceroute/{destination}")
 async def send_traceroute(destination: str, channel: int = 0, hop_limit: Optional[int] = None,
                           _claims: SessionClaims = Depends(require_admin)):
@@ -312,6 +334,7 @@ async def get_status():
     if _tx_service:
         mt_status["enabled"] = _tx_service.meshtastic_enabled
         mt_status["traceroute_enabled"] = _tx_service.traceroute_enabled
+        mt_status["nodeinfo_exchange_enabled"] = _tx_service.nodeinfo_exchange_enabled
         mt_status["node_id"] = f"!{_tx_service.source_node_id:08x}"
         mc_status["enabled"] = _tx_service.meshcore_enabled
 
