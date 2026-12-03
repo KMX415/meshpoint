@@ -491,14 +491,15 @@ def _add_concentrator_source(
 ):
     try:
         from src.capture.concentrator_source import ConcentratorCaptureSource
-        coordinator.capture_coordinator.add_source(
-            ConcentratorCaptureSource(
+        source = ConcentratorCaptureSource(
                 spi_path=config.capture.concentrator_spi_device,
                 syncword=config.radio.sync_word,
                 radio_config=config.radio,
+                additional_receive=config.additional_receive,
                 sx1261_spi_path=config.radio.sx1261_spi_path,
             )
-        )
+        coordinator.capture_coordinator.add_source(source)
+        config_routes.set_receive_status_provider(source.receive_status)
     except Exception:
         logger.exception("Concentrator source unavailable")
 
@@ -909,7 +910,7 @@ def _wire_native_relay(
             return
         if not packet.raw_radio_packet:
             return
-        result = await tx_service.send_raw_relay(packet.raw_radio_packet)
+        result = await tx_service.send_raw_relay(packet.raw_radio_packet, original=packet)
         if not result.success:
             logger.debug(
                 "Native relay TX skipped: %s", result.error,
@@ -987,35 +988,10 @@ RAK2287_TX_GAIN_LUT = [
 
 
 def _inject_tx_gain_into_source(coord: PipelineCoordinator) -> None:
-    """Patch the concentrator source startup to include TX gain config.
-
-    lgw_txgain_setconf must be called between lgw_configure and lgw_start.
-    Rather than stopping/restarting the concentrator after the capture loop
-    is running (which kills RX), we patch the source's start() method to
-    inject the TX gain LUT into its normal startup sequence.
-    """
+    """Configure TX gain without replacing the source's receive lifecycle."""
     conc_source = _find_concentrator_source(coord)
-    if conc_source is None:
-        return
-
-    async def _start_with_tx_gain() -> None:
-        conc_source._wrapper.load()
-        conc_source._wrapper.reset()
-        conc_source._wrapper.configure(conc_source._channel_plan)
-        conc_source._wrapper.configure_tx_gain(0, RAK2287_TX_GAIN_LUT)
-        logger.info(
-            "TX gain LUT configured: %d entries on RF chain 0",
-            len(RAK2287_TX_GAIN_LUT),
-        )
-        conc_source._wrapper.start()
-        conc_source._wrapper.set_syncword(conc_source._syncword)
-        conc_source._running = True
-        logger.info(
-            "Concentrator started with TX gain (syncword=0x%02X)",
-            conc_source._syncword,
-        )
-
-    conc_source.start = _start_with_tx_gain
+    if conc_source is not None:
+        conc_source.set_tx_gain_lut(RAK2287_TX_GAIN_LUT)
 
 
 def _find_meshcore_source(coord: PipelineCoordinator):
@@ -1640,7 +1616,7 @@ def _init_dangerous_registry(
     coord: PipelineCoordinator,
     config: AppConfig,
 ) -> None:
-    """Compose the Settings â†’ Dangerous registry now that the pipeline is live.
+    """Compose the Settings Ã¢â€ â€™ Dangerous registry now that the pipeline is live.
 
     Restart actions don't need pipeline state -- they go through
     ``systemctl`` -- but database / phantom / nodeinfo operations

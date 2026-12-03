@@ -1,9 +1,12 @@
 """Tests for native relay filtering, header updates and dispatch."""
+
 from __future__ import annotations
 
 import unittest
 from unittest.mock import MagicMock, patch
 
+from src.radio.receive_policy import ReceiveEpoch, ReceiveOrigin
+from types import SimpleNamespace
 from src.config import RadioConfig, TransmitConfig
 from src.models.packet import Packet, PacketType, Protocol
 from src.models.signal import SignalMetrics
@@ -26,6 +29,15 @@ def _build_packet_bytes(hop_limit: int = 3, hop_start: int = 3) -> bytes:
     return bytes(header) + body
 
 
+def main_origin():
+    return SimpleNamespace(
+        capture_source="concentrator",
+        receive_origin=ReceiveOrigin(
+            "main", "main", "test", ReceiveEpoch(), (906875000, 250, 11, 0x2B)
+        ),
+    )
+
+
 class _FakeWrapper:
     def __init__(self, send_result: int = 0):
         self.send = MagicMock(return_value=send_result)
@@ -34,17 +46,19 @@ class _FakeWrapper:
 
 
 class TestNativeRelay(unittest.IsolatedAsyncioTestCase):
-
     def _build_service(self, send_result: int = 0) -> TxService:
         wrapper = _FakeWrapper(send_result=send_result)
         radio = RadioConfig(
-            region="US", frequency_mhz=906.875,
-            bandwidth_khz=250, spreading_factor=11,
+            region="US",
+            frequency_mhz=906.875,
+            bandwidth_khz=250,
+            spreading_factor=11,
             coding_rate="4/8",
         )
         cfg = TransmitConfig(enabled=True, tx_power_dbm=14)
-        with patch("src.transmit.tx_service.TxService."
-                   "_persist_derived_node_id_if_needed"):
+        with patch(
+            "src.transmit.tx_service.TxService._persist_derived_node_id_if_needed"
+        ):
             return TxService(
                 wrapper=wrapper,
                 crypto=None,
@@ -61,7 +75,7 @@ class TestNativeRelay(unittest.IsolatedAsyncioTestCase):
     async def test_decrements_hop_limit_in_flags_byte(self):
         svc = self._build_service()
         original = _build_packet_bytes(hop_limit=3, hop_start=3)
-        result = await svc.send_raw_relay(original)
+        result = await svc.send_raw_relay(original, original=main_origin())
         self.assertTrue(result.success)
         # Inspect the bytes pushed through the HAL.
         called_pkt = svc._wrapper.send.call_args.args[0]
@@ -80,23 +94,23 @@ class TestNativeRelay(unittest.IsolatedAsyncioTestCase):
             with self.subTest(previous_relay=previous_relay):
                 frame = bytearray(_build_packet_bytes())
                 frame[12:16] = bytes([0x7B, 0x08, 0xA5, previous_relay])
-                result = await svc.send_raw_relay(bytes(frame))
+                result = await svc.send_raw_relay(bytes(frame), original=main_origin())
                 self.assertTrue(result.success)
                 sent = svc._wrapper.send.call_args.args[0]
                 expected = frame[:12] + bytes([0x7A, 0x08, 0xA5, 0x42]) + frame[16:]
-                self.assertEqual(bytes(sent.payload[:sent.size]), expected)
+                self.assertEqual(bytes(sent.payload[: sent.size]), expected)
 
     async def test_zero_hops_packet_is_refused(self):
         svc = self._build_service()
         original = _build_packet_bytes(hop_limit=0, hop_start=3)
-        result = await svc.send_raw_relay(original)
+        result = await svc.send_raw_relay(original, original=main_origin())
         self.assertFalse(result.success)
         self.assertIn("no hops remaining", result.error)
         svc._wrapper.send.assert_not_called()
 
     async def test_short_packet_is_refused(self):
         svc = self._build_service()
-        result = await svc.send_raw_relay(b"\x00\x01\x02")
+        result = await svc.send_raw_relay(b"\x00\x01\x02", original=main_origin())
         self.assertFalse(result.success)
         self.assertIn("too short", result.error.lower())
 
@@ -104,7 +118,7 @@ class TestNativeRelay(unittest.IsolatedAsyncioTestCase):
         """The whole point of native relay: identity stays intact."""
         svc = self._build_service()
         original = _build_packet_bytes(hop_limit=3)
-        await svc.send_raw_relay(original)
+        await svc.send_raw_relay(original, original=main_origin())
         called_pkt = svc._wrapper.send.call_args.args[0]
         # Source ID is bytes 4-8.
         emitted_src = bytes(called_pkt.payload[4:8])
@@ -119,7 +133,7 @@ class TestNativeRelay(unittest.IsolatedAsyncioTestCase):
         duty.check_budget = MagicMock(return_value=False)
         svc._duty = duty
         original = _build_packet_bytes(hop_limit=3)
-        result = await svc.send_raw_relay(original)
+        result = await svc.send_raw_relay(original, original=main_origin())
         self.assertFalse(result.success)
         self.assertIn("duty cycle", result.error.lower())
         svc._wrapper.send.assert_not_called()
@@ -128,7 +142,7 @@ class TestNativeRelay(unittest.IsolatedAsyncioTestCase):
         svc = self._build_service()
         # Force meshtastic_enabled False.
         svc._wrapper = None
-        result = await svc.send_raw_relay(_build_packet_bytes())
+        result = await svc.send_raw_relay(_build_packet_bytes(), original=main_origin())
         self.assertFalse(result.success)
         self.assertIn("not available", result.error.lower())
 
@@ -147,7 +161,9 @@ class TestRelayManagerAsyncDispatch(unittest.IsolatedAsyncioTestCase):
 
         manager.set_transmit_function(_async_tx)
         packet = Packet(
-            packet_id="aa", source_id="bb", destination_id="cc",
+            packet_id="aa",
+            source_id="bb",
+            destination_id="cc",
             protocol=Protocol.MESHTASTIC,
             packet_type=PacketType.TEXT,
             hop_limit=2,
@@ -168,7 +184,9 @@ class TestRelayManagerAsyncDispatch(unittest.IsolatedAsyncioTestCase):
 
         manager.set_transmit_function(_sync_tx)
         packet = Packet(
-            packet_id="aa", source_id="bb", destination_id="cc",
+            packet_id="aa",
+            source_id="bb",
+            destination_id="cc",
             protocol=Protocol.MESHTASTIC,
             packet_type=PacketType.TEXT,
             hop_limit=2,
@@ -176,7 +194,9 @@ class TestRelayManagerAsyncDispatch(unittest.IsolatedAsyncioTestCase):
         await manager._relay(packet)
         self.assertEqual(len(sync_calls), 1)
 
-    async def test_own_broadcast_skipped_but_foreign_source_with_same_low_byte_relays(self):
+    async def test_own_broadcast_skipped_but_foreign_source_with_same_low_byte_relays(
+        self,
+    ):
         from unittest.mock import AsyncMock
         from src.relay.relay_manager import RelayManager
 
@@ -185,9 +205,14 @@ class TestRelayManagerAsyncDispatch(unittest.IsolatedAsyncioTestCase):
         transmit = AsyncMock()
         manager.set_transmit_function(transmit)
         for source in ("C0FFEE42", "11223342"):
-            packet = Packet(packet_id="ab", source_id=source, destination_id="ffffffff",
-                            protocol=Protocol.MESHTASTIC, packet_type=PacketType.NODEINFO,
-                            hop_limit=2)
+            packet = Packet(
+                packet_id="ab",
+                source_id=source,
+                destination_id="ffffffff",
+                protocol=Protocol.MESHTASTIC,
+                packet_type=PacketType.NODEINFO,
+                hop_limit=2,
+            )
             await manager.process_packet(packet)
         transmit.assert_awaited_once()
         self.assertEqual(transmit.await_args.args[0].source_id, "11223342")

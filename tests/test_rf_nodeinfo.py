@@ -1,17 +1,19 @@
 """Directed NodeInfo with dummy keys, protobufs and a mocked native radio."""
 
+import asyncio
 import base64
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 from meshtastic.protobuf import mesh_pb2
 
-from src.config import TransmitConfig
+from src.config import RadioConfig, TransmitConfig
 from src.decode.crypto_service import CryptoService
 from src.decode.meshtastic_decoder import MeshtasticDecoder
 from src.models.packet import Packet, PacketType, Protocol
 from src.transmit.tx_service import TxService
 from src.transmit.nodeinfo_exchange import NodeInfoExchanges
+from src.radio.receive_policy import ReceiveEpoch, ReceiveOrigin, trigger_packet
 
 
 @pytest.fixture
@@ -21,6 +23,7 @@ def svc():
     crypto.add_channel_key("private", base64.b64encode(bytes(range(16))).decode())
     service = TxService(
         wrapper=Mock(),
+        radio_config=RadioConfig(frequency_mhz=906.875),
         crypto=crypto,
         transmit_config=TransmitConfig(enabled=True, node_id=0x12345678),
         primary_channel_name="LongFast",
@@ -39,6 +42,15 @@ def decode_send(svc):
     return frame, packet
 
 
+def main_origin(svc):
+    radio = svc._radio_config
+    return ReceiveOrigin(
+        "main", "main", "test", ReceiveEpoch(),
+        (round(radio.frequency_mhz * 1000000), radio.bandwidth_khz,
+         radio.spreading_factor, radio.sync_word),
+    )
+
+
 def response(svc, request_id, channel=0, **kwargs):
     packet = Packet(
         packet_id="00112233",
@@ -48,6 +60,7 @@ def response(svc, request_id, channel=0, **kwargs):
         packet_type=PacketType.NODEINFO,
         decrypted=True,
         capture_source="concentrator",
+        receive_origin=main_origin(svc),
         matched_channel_index=channel,
         channel_hash=svc._resolve_channel(channel)[0],
         decoded_payload={
@@ -362,7 +375,8 @@ async def test_short_destination_is_not_silently_accepted(svc):
 
 
 @pytest.mark.asyncio
-async def test_inbound_request_through_handler_and_protobuf_decode(svc):
+@pytest.mark.parametrize("channel", [0, 2])
+async def test_inbound_request_through_handler_and_protobuf_decode(svc, channel):
     from src.transmit.meshtastic_inbound_handler import MeshtasticInboundHandler
 
     frame = svc._get_builder().build_nodeinfo_exchange(
@@ -371,11 +385,12 @@ async def test_inbound_request_through_handler_and_protobuf_decode(svc):
         123,
         long_name="Dummy peer",
         short_name="TEST",
-        channel_key=svc._resolve_channel(2)[1],
-        channel_hash=svc._resolve_channel(2)[0],
+        channel_key=svc._resolve_channel(channel)[1],
+        channel_hash=svc._resolve_channel(channel)[0],
     )
     packet = MeshtasticDecoder(svc._crypto).decode(frame)
     packet.capture_source = "concentrator"
+    packet.receive_origin = main_origin(svc)
     await MeshtasticInboundHandler(svc, svc.source_node_id).handle(packet)
     _, reply = decode_send(svc)
     assert reply.decoded_payload["request_id"] == 123
@@ -389,3 +404,70 @@ async def test_inbound_request_through_handler_and_protobuf_decode(svc):
 async def test_malformed_or_mismatched_identity_cannot_update(svc, payload):
     packet = response(svc, "00000001", decoded_payload=payload)
     assert not svc.nodeinfo_exchanges.observe(packet, svc.source_node_id, svc._crypto)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entry", ["direct", "handler"])
+@pytest.mark.parametrize("kind", ["receive_only", "unknown", "missing", "stale", "retuned"])
+async def test_nodeinfo_reply_rejects_untrusted_receive_origin(svc, entry, kind):
+    from src.transmit.meshtastic_inbound_handler import MeshtasticInboundHandler
+
+    packet = response(svc, "00000001", channel=2,
+                      decoded_payload={"want_response": True})
+    if kind in ("receive_only", "unknown"):
+        packet.receive_origin = ReceiveOrigin("extra", kind, "test", ReceiveEpoch())
+    elif kind == "missing":
+        packet.receive_origin = None
+    elif kind == "stale":
+        packet.receive_origin.epoch.active = False
+    else:
+        svc._radio_config.frequency_mhz += 0.25
+    if entry == "direct":
+        await svc.reply_nodeinfo(packet)
+    else:
+        await MeshtasticInboundHandler(svc, svc.source_node_id).handle(packet)
+    svc._send_native.assert_not_awaited()
+    assert trigger_packet.get() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("boundary", ["queue", "worker"])
+async def test_nodeinfo_provenance_rechecked_at_native_send(svc, monkeypatch, boundary):
+    now = [100.0]
+    svc.nodeinfo_exchanges = NodeInfoExchanges(clock=lambda: now[0])
+    packet = response(svc, "00000001", channel=2,
+                      decoded_payload={"want_response": True})
+    svc._wrapper.send.return_value = 0
+    svc._duty = Mock()
+    svc._duty.check_budget.return_value = True
+    native = TxService._send_native.__get__(svc, TxService)
+    entered = asyncio.Event()
+
+    async def send(*args, **kwargs):
+        entered.set()
+        return await native(*args, **kwargs)
+
+    svc._send_native = send
+    if boundary == "queue":
+        await svc._native_tx_lock.acquire()
+    else:
+        async def worker(fn):
+            packet.receive_origin.epoch.active = False
+            return fn()
+        monkeypatch.setattr(asyncio, "to_thread", worker)
+    task = asyncio.create_task(svc.reply_nodeinfo(packet))
+    await asyncio.wait_for(entered.wait(), timeout=2)
+    if boundary == "queue":
+        packet.receive_origin.epoch.active = False
+        svc._native_tx_lock.release()
+    await asyncio.wait_for(task, timeout=2)
+    svc._wrapper.send.assert_not_called()
+    svc._duty.record_tx.assert_not_called()
+    assert trigger_packet.get() is None
+    # Respect the shared cooldown before checking the next manual request.
+    now[0] += 6
+    # A stale automatic reply must not contaminate a later user-initiated request.
+    result = await svc.request_nodeinfo("abcdef02", channel=2)
+    assert result.success
+    svc._wrapper.send.assert_called_once()
+    svc._duty.record_tx.assert_called_once()

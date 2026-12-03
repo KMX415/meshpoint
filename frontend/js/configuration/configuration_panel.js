@@ -70,6 +70,7 @@ class ConfigurationPanel {
                         <div data-cfg-pimesh-behavior></div>
                         <div data-cfg-wismesh-hero></div>
                         <div data-cfg-radio></div>
+                        <div data-cfg-additional-receive></div>
                         <div data-cfg-nodeinfo-edit></div>
                         <div data-cfg-nodeinfo-status></div>
                         <div data-cfg-telemetry-edit></div>
@@ -101,6 +102,11 @@ class ConfigurationPanel {
                     const radio = new window.RadioConfigEditCard(api);
                     radio.mount(host.querySelector('[data-cfg-radio]'));
                     this._cards.set('radio', radio);
+                    if (window.AdditionalReceiveCard) {
+                        const receive = new window.AdditionalReceiveCard(api);
+                        receive.mount(host.querySelector('[data-cfg-additional-receive]'));
+                        this._cards.set('additional-receive', receive);
+                    }
                 }
                 if (!window.PlatformContext?.isPimesh(this._config) && window.NodeInfoConfigCard) {
                     const edit = new window.NodeInfoConfigCard(api);

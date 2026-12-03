@@ -379,6 +379,7 @@ class AppConfig:
     plugin_sources_enabled: bool = False
     plugins: dict = field(default_factory=dict)
     radio: RadioConfig = field(default_factory=RadioConfig)
+    additional_receive: dict = field(default_factory=dict)
     meshtastic: MeshtasticConfig = field(default_factory=MeshtasticConfig)
     meshcore: MeshcoreConfig = field(default_factory=MeshcoreConfig)
     capture: CaptureConfig = field(default_factory=CaptureConfig)
@@ -489,6 +490,10 @@ def _apply_yaml(cfg: AppConfig, path: Path) -> None:
 
     unknown_keys: list[str] = []
     for section_name, section_value in raw.items():
+        if section_name == "additional_receive":
+            from src.radio.additional_receive import AdditionalReceive
+            cfg.additional_receive = AdditionalReceive.model_validate(section_value).model_dump()
+            continue
         if section_name == "plugin_sources_enabled":
             cfg.plugin_sources_enabled = section_value is True
             continue
@@ -634,3 +639,30 @@ def validate_activation(config: AppConfig) -> None:
         print("  Generate a new key at https://meshradar.io\n")
         print("  Then run:  meshpoint setup\n")
         sys.exit(1)
+
+
+def save_additional_receive(values: dict) -> None:
+    """Atomically replace only the additional receive section; retain unrelated config."""
+    import tempfile
+    from src.radio.additional_receive import AdditionalReceive
+    validated = AdditionalReceive.model_validate(values).model_dump()
+    path = _get_local_yaml_path()
+    existing = yaml.safe_load(path.read_text()) if path.exists() else {}
+    if existing is None:
+        existing = {}
+    if not isinstance(existing, dict):
+        raise OSError("Existing configuration is not a mapping")
+    existing["additional_receive"] = validated
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp = tempfile.mkstemp(prefix=".receive-", suffix=".yaml", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            yaml.safe_dump(existing, out, sort_keys=False)
+            out.flush()
+            os.fsync(out.fileno())
+        if path.exists():
+            os.chmod(temp, path.stat().st_mode & 0o777)
+        os.replace(temp, path)
+    finally:
+        if os.path.exists(temp):
+            os.unlink(temp)
