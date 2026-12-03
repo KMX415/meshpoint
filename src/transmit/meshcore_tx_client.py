@@ -14,7 +14,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Optional
 
-from src.transmit.meshcore_channel_sync import MeshcoreChannelSync
+from src.transmit.meshcore_channel_sync import MeshcoreChannelSync, unusable_channel_slots
 from src.transmit.meshcore_contacts import (
     MeshcoreContactCache,
     MeshcoreContactParser,
@@ -83,6 +83,7 @@ class MeshCoreTxClient:
         self.tx_enabled_provider = lambda: True
         self.repeat_tracker = None
         self._last_channel_timestamp = 0
+        self._unusable_channels: frozenset[int] = frozenset()
 
     @property
     def _mc(self):
@@ -290,6 +291,11 @@ class MeshCoreTxClient:
         """Send a broadcast message on a MeshCore channel."""
         if not self.tx_enabled_provider():
             return SendResult(success=False, error='MeshCore TX disabled')
+        if channel in self._unusable_channels:
+            return SendResult(
+                success=False,
+                error=f"Channel {channel} unavailable: correct its hex key",
+            )
         pending = None
 
         async def send():
@@ -561,6 +567,8 @@ class MeshCoreTxClient:
 
     async def sync_channels(self, channel_keys: dict, *, verify: bool = False) -> None:
         """Sync configured channels to the companion device."""
+        # Set before connecting so sends follow the latest config even if sync fails.
+        self._unusable_channels = unusable_channel_slots(channel_keys)
         if not self.connected:
             if verify:
                 raise RuntimeError('MeshCore disconnected')
