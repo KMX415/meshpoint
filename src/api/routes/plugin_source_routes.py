@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, StrictBool
 from src.api.auth.dependencies import require_admin
 from src.api.audit.dependencies import get_audit_writer
-from src.config import save_section_to_yaml
+from src.config import save_section_to_yaml, saved_plugin_section
 from src.plugins import sources, installer
 from src.plugins.runtime import SUPPORTED_CAPABILITIES
 from src.plugins.update import replace_disabled
@@ -180,7 +180,7 @@ def build_router(runtime):
                                        params={"id": req.id, "url": source["url"], "commit": source["ref"]}):
                     # Persist disabled state before placing code, even if a removed
                     # plugin left an old enabled setting under the same id.
-                    updated = {**runtime.config.plugins.get(req.id, {}), "enabled": False,
+                    updated = {**saved_plugin_section(req.id, runtime.config.plugins.get(req.id)), "enabled": False,
                                "source": {"url": source["url"], "commit": source["ref"]}}
                     try:
                         save_section_to_yaml("plugins", {req.id: updated})

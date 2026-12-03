@@ -559,6 +559,30 @@ def _get_local_yaml_path() -> Path:
     return _validated_config_path(raw)
 
 
+def saved_plugin_section(plugin_id: str, fallback: object = None) -> dict:
+    """Read current plugin settings; use startup values only if absent on disk.
+
+    Plugins can save settings after startup. Reusing the startup copy when
+    changing enablement or provenance would overwrite those newer settings.
+    """
+    path = _get_local_yaml_path()
+    if path.exists():
+        with open(path, "r") as fh:
+            data = yaml.safe_load(fh)
+        if data is None:
+            data = {}
+        if not isinstance(data, dict):
+            raise ValueError("Saved configuration must be a mapping")
+        plugins = data.get("plugins", {})
+        if not isinstance(plugins, dict):
+            raise ValueError("Saved plugins must be a mapping")
+        if plugin_id in plugins:
+            if not isinstance(plugins[plugin_id], dict):
+                raise ValueError("Saved plugin settings must be a mapping")
+            return dict(plugins[plugin_id])
+    return dict(fallback) if isinstance(fallback, dict) else {}
+
+
 def save_section_to_yaml(section: str, values: dict | bool) -> None:
     """Merge values into a section of local.yaml without destroying other sections.
 
