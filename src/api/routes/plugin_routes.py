@@ -9,7 +9,7 @@ from pydantic import BaseModel, StrictBool
 
 from src.api.auth.dependencies import require_admin
 from src.api.audit.dependencies import get_audit_writer
-from src.config import save_section_to_yaml
+from src.config import save_section_to_yaml, saved_plugin_section
 from src.plugins.dependencies import dependency_report
 from src.plugins import python_dependencies
 
@@ -83,7 +83,8 @@ def build_router(runtime):
                     for dependency in chain:
                         if runtime.config.plugins.get(dependency.name, {}).get("enabled") is not True:
                             raise HTTPException(409, "Enable dependency first: " + dependency.name)
-                updated = {**runtime.config.plugins.get(plugin_id, {}), "enabled": req.enabled}
+                updated = {**saved_plugin_section(plugin_id, runtime.config.plugins.get(plugin_id)),
+                           "enabled": req.enabled}
                 changes = {plugin_id: updated}
                 if not req.enabled:
                     # Follow direct edges repeatedly so hooks and requires both cascade.
@@ -94,7 +95,8 @@ def build_router(runtime):
                             settings = runtime.config.plugins.get(dependent.name, {})
                             if (target and target.name in changes and dependent.name not in changes
                                     and settings.get("enabled") is True):
-                                additions[dependent.name] = {**settings, "enabled": False}
+                                additions[dependent.name] = {
+                                    **saved_plugin_section(dependent.name, settings), "enabled": False}
                         if not additions:
                             break
                         changes.update(additions)

@@ -18,6 +18,8 @@ from src.plugins.update import replace_disabled
 class TestPluginLifecycle(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
+        self.local_config = Path(self.tmp.name) / "local.yaml"
+        patch("src.config._get_local_yaml_path", return_value=self.local_config).start()
         self.root = Path(self.tmp.name)
         self.folder = self.root / "apps" / "sample"
         self.folder.mkdir(parents=True)
@@ -45,6 +47,62 @@ class TestPluginLifecycle(unittest.TestCase):
 
     def login(self, role="admin"):
         self.client.cookies.set("meshpoint_session", self.jwt.issue(role, role))
+
+    def test_invalid_saved_settings_never_persist_or_change_runtime(self):
+        self.login()
+        old = {"enabled": False, "keep": "startup"}
+        self.runtime.config.plugins["sample"] = old.copy()
+        for invalid in ["plugins: [", "plugins: []", "plugins: {sample: null}", "- bad", "[]", "false", "0"]:
+            with self.subTest(invalid=invalid):
+                self.local_config.write_text(invalid)
+                with TestClient(self.client.app, raise_server_exceptions=False) as client:
+                    client.cookies.set("meshpoint_session", self.jwt.issue("admin", "admin"))
+                    self.assertEqual(client.put("/api/plugins/sample", json={"enabled": True}).status_code, 500)
+                self.persist.assert_not_called()
+                self.assertEqual(self.runtime.config.plugins["sample"], old)
+
+    def test_unreadable_saved_settings_never_persist(self):
+        self.login()
+        self.local_config.mkdir()
+        with TestClient(self.client.app, raise_server_exceptions=False) as client:
+            client.cookies.set("meshpoint_session", self.jwt.issue("admin", "admin"))
+            self.assertEqual(client.put("/api/plugins/sample", json={"enabled": True}).status_code, 500)
+        self.persist.assert_not_called()
+        self.assertNotIn("sample", self.runtime.config.plugins)
+
+    def test_enable_and_disable_preserve_latest_saved_settings(self):
+        self.login()
+        for enabled in [True, False]:
+            with self.subTest(enabled=enabled):
+                self.runtime.config.plugins["sample"] = {"enabled": not enabled, "removed": 1}
+                self.local_config.write_text("plugins:\n  sample:\n    keep: latest\n")
+                response = self.client.put("/api/plugins/sample", json={"enabled": enabled})
+                self.assertEqual(response.status_code, 200)
+                expected = {"keep": "latest", "enabled": enabled}
+                self.persist.assert_called_with("plugins", {"sample": expected})
+                self.assertEqual(self.runtime.config.plugins["sample"], expected)
+
+    def test_cascade_preserves_dependent_saved_settings(self):
+        self.login()
+        self.dependent("child", "sample")
+        self.runtime.config.plugins.update({"sample": {"enabled": True},
+                                            "child": {"enabled": True, "removed": 1}})
+        self.local_config.write_text("plugins:\n  child:\n    enabled: true\n    keep: latest\n")
+        response = self.client.put("/api/plugins/sample", json={"enabled": False})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.runtime.config.plugins["child"], {"enabled": False, "keep": "latest"})
+
+    def test_update_reads_settings_after_download(self):
+        self.runtime.config.plugins["sample"] = {
+            "enabled": False, "removed": 1, "source": {"url": "original"}}
+        def install(*args):
+            self.local_config.write_text("plugins:\n  sample:\n    keep: latest\n")
+            return {"id": "sample"}
+        with patch("src.plugins.update.installer.install_from_source", side_effect=install):
+            replace_disabled(self.runtime, {"owner": "owner", "repo": "repo"},
+                             {"url": "original", "ref": "new"}, {"id": "sample"}, self.persist)
+        self.persist.assert_called_with("plugins", {"sample": {
+            "keep": "latest", "enabled": False, "source": {"url": "original", "commit": "new"}}})
 
     def test_uninstall_requires_admin_and_preserves_settings_and_data(self):
         self.assertEqual(self.client.delete("/api/plugins/sample").status_code, 401)
