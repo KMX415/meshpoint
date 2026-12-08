@@ -47,6 +47,11 @@ class MeshcoreConfigCard {
                             <span class="cfg-field__label">Baud rate</span>
                             <input class="cfg-field__input" type="number" data-mc-usb-baud>
                         </label>
+                        <label class="cfg-field cfg-field--narrow">
+                            <span class="cfg-field__label">Companion boot time (seconds)</span>
+                            <input class="cfg-field__input" type="number" min="2" max="60" step="0.1" data-mc-usb-companion-boot-time>
+                            <span class="cfg-field__hint">Time to wait after resetting the USB companion during reconnect recovery. Increase this for devices that boot slowly. Requires a service restart.</span>
+                        </label>
                         <div class="cfg-card__actions">
                             <button class="terminal-button terminal-button--primary"
                                     type="submit">Save USB source</button>
@@ -95,10 +100,12 @@ class MeshcoreConfigCard {
         const autodetectEl = this._root.querySelector('[data-mc-usb-autodetect]');
         const portEl = this._root.querySelector('[data-mc-usb-port]');
         const baudEl = this._root.querySelector('[data-mc-usb-baud]');
+        const companionBootTimeEl = this._root.querySelector('[data-mc-usb-companion-boot-time]');
         if (enableEl) enableEl.checked = sources.includes('meshcore_usb');
         if (autodetectEl) autodetectEl.checked = mcUsb.auto_detect !== false;
         if (portEl) portEl.value = mcUsb.serial_port || '';
         if (baudEl && mcUsb.baud_rate != null) baudEl.value = mcUsb.baud_rate;
+        if (companionBootTimeEl && mcUsb.companion_boot_time != null) companionBootTimeEl.value = mcUsb.companion_boot_time;
 
         const mc = (config && config.meshcore) || {};
         if (!mc.connected) {
@@ -120,6 +127,7 @@ class MeshcoreConfigCard {
             auto_detect: this._root.querySelector('[data-mc-usb-autodetect]').checked,
             serial_port: this._root.querySelector('[data-mc-usb-port]').value.trim(),
             baud_rate: Number(this._root.querySelector('[data-mc-usb-baud]').value),
+            companion_boot_time: Number(this._root.querySelector('[data-mc-usb-companion-boot-time]').value),
         });
         if (result) {
             status.dataset.kind = 'success';

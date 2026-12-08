@@ -269,6 +269,7 @@ capture:
     auto_detect: true          # scans /dev/ttyUSB* and /dev/ttyACM*
     serial_port: null          # pin this when more than one USB radio is attached
     baud_rate: 115200
+    companion_boot_time: 2.0   # seconds (2-60) to wait after a reset during reconnect recovery
 ```
 
 The setup wizard configures sources automatically. To add or remove USB
