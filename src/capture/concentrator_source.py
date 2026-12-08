@@ -57,6 +57,7 @@ class ConcentratorCaptureSource(CaptureSource):
         self._receive_revision = "legacy"
         self._receive_error = None
         self._receive_counts = {}
+        self._main_counts = {"packets": 0, "last_received": None}
         self._receive_epoch = ReceiveEpoch(active=False)
         self._explicit_receive = bool(additional_receive and additional_receive.get("mode") == "explicit")
         self._fallback_plan = deepcopy(self._channel_plan)
@@ -110,6 +111,38 @@ class ConcentratorCaptureSource(CaptureSource):
                               for row in self._receive_rows],
                 "main": self._channel_plan.to_hal_config().get("single_sf")}
 
+    def receive_plan_state(self, radio, settings) -> str:
+        """Compare the saved receive settings with the plan used at startup."""
+        try:
+            revision = preview_receive(radio, settings)["revision"]
+        except ValueError:
+            return "invalid"
+        if self._receive_error or self._syncword != radio.sync_word or self._receive_revision != revision:
+            return "pending"
+        return "current"
+
+    def channel_snapshot(self, *, include_labels=False):
+        """Combine accepted IF settings with local receive counts, without I/O."""
+        if not self._running:
+            return {"started": False, "channels": []}
+        snapshot = self._wrapper.channel_snapshot()
+        listeners = {row["if_chain"]: row for row in self._receive_rows}
+        for channel in snapshot["channels"]:
+            if not channel["enabled"]:
+                continue
+            index = channel["if_chain"]
+            if index == 8:
+                channel.update(self._main_counts)
+            elif index in listeners:
+                row = listeners[index]
+                counts = self._receive_counts.get(row["id"], {})
+                channel.update(preset=row.get("preset"), packets=counts.get("packets", 0),
+                               last_received=counts.get("last_received"))
+                if include_labels:
+                    channel["label"] = row.get("label", "")
+        snapshot["fallback"] = bool(self._receive_error)
+        return snapshot
+
     def _receive_origin(self, pkt, signal):
         role, network = "unknown", "unknown"
         main = self._channel_plan.single_sf_channel
@@ -118,6 +151,8 @@ class ConcentratorCaptureSource(CaptureSource):
                 and signal.bandwidth_khz == main.bandwidth_khz
                 and signal.spreading_factor == main.spreading_factor):
             role, network = "main", "main"
+            self._main_counts["packets"] += 1
+            self._main_counts["last_received"] = datetime.now(timezone.utc).isoformat()
         else:
             for row in self._receive_rows:
                 if (pkt.if_chain == row["if_chain"] and pkt.frequency_hz == row["frequency_hz"]

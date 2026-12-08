@@ -11,13 +11,16 @@ from __future__ import annotations
 import ctypes
 import logging
 import os
+from copy import deepcopy
 from dataclasses import dataclass
 from typing import Optional
 
 from src.hal.sx1302_access import serialized_hal, send_immediate
 from src.hal.concentrator_config import ConcentratorChannelPlan
 from src.hal.sx1302_signatures import apply_signatures
-from src.hal.sx1302_preamble import configure_multi_sf_preamble, configure_service_preamble
+from src.hal.sx1302_preamble import (
+    MESHTASTIC_PREAMBLE, configure_multi_sf_preamble, configure_service_preamble,
+)
 from src.hal.sx1302_spectral_scan import (
     SpectralScanResult,
     SX1302SpectralScan,
@@ -108,6 +111,8 @@ class SX1302Wrapper:
         self._sx1261_spi_path = sx1261_spi_path
         self._started = False
         self._generation = 0
+        self._channel_snapshot = None
+        self._configured_syncword = None
         self._service_modem_enabled = False
         self._multi_sf_enabled = False
         self._debug_rx = os.getenv("MESHPOINT_DEBUG_RX") == "1"
@@ -187,18 +192,24 @@ class SX1302Wrapper:
     @serialized_hal
     def configure(self, plan: ConcentratorChannelPlan) -> None:
         """Apply board, RF, and IF channel configuration before start."""
+        self._channel_snapshot = None
+        self._configured_syncword = None
         plan.validate_rf_mapping()
         if self._lib is None:
             self.load()
 
         self._configure_board()
         self._configure_rf_chains(plan)
-        self._configure_if_channels(plan)
+        channels = self._configure_if_channels(plan)
         self._multi_sf_enabled = any(ch.enabled for ch in plan.multi_sf_channels)
         self._service_modem_enabled = bool(
             plan.single_sf_channel and plan.single_sf_channel.enabled
         )
         self._configure_sx1261_for_spectral_scan()
+        self._channel_snapshot = {
+            "rf_centers_hz": [plan.radio_0_freq_hz, plan.radio_1_freq_hz],
+            "channels": channels,
+        }
         logger.info("Concentrator configured with %d IF channels",
                      len(plan.multi_sf_channels) + (1 if plan.single_sf_channel else 0))
 
@@ -206,6 +217,7 @@ class SX1302Wrapper:
     def start(self) -> None:
         if self._lib is None:
             self.load()
+        self._configured_syncword = None
         result = self._lib.lgw_start()
         if result != LGW_HAL_SUCCESS:
             raise RuntimeError("lgw_start() failed")
@@ -348,11 +360,25 @@ class SX1302Wrapper:
         """Configure custom sync word (requires patched HAL)."""
         if self._lib is None:
             self.load()
+        self._configured_syncword = None
         result = self._lib.sx1302_lora_syncword(False, syncword)
         if result != LGW_HAL_SUCCESS:
             logger.warning("Failed to set sync word 0x%02X", syncword)
         else:
+            self._configured_syncword = syncword
             logger.info("Sync word set to 0x%02X", syncword)
+
+    def channel_snapshot(self) -> dict:
+        """Copy the accepted software configuration without touching the radio."""
+        if not self._started or not self._channel_snapshot:
+            return {"started": False, "channels": []}
+        return {
+            **deepcopy(self._channel_snapshot),
+            "started": True,
+            "syncword": self._configured_syncword,
+            "service_preamble": MESHTASTIC_PREAMBLE if self._service_modem_enabled else None,
+            "multisf_preamble": MESHTASTIC_PREAMBLE if self._multi_sf_enabled else None,
+        }
 
     # ── TX operations ───────────────────────────────────────────────
 
@@ -503,7 +529,20 @@ class SX1302Wrapper:
                 raise RuntimeError(f"lgw_rxrf_setconf({rf_chain}) failed")
             logger.debug("RF chain %d: %d Hz", rf_chain, freq_hz)
 
-    def _configure_if_channels(self, plan: ConcentratorChannelPlan) -> None:
+    def _configure_if_channels(self, plan: ConcentratorChannelPlan) -> list[dict]:
+        # Record the actual resolved RF assignment, including legacy defaults.
+        channels = [{"if_chain": i, "enabled": False} for i in range(LGW_MULTI_NB + 1)]
+
+        def record(index, conf, center):
+            if conf.enable:
+                multi = index < LGW_MULTI_NB
+                channels[index].update(
+                    enabled=True, rf_chain=conf.rf_chain, if_offset_hz=conf.freq_hz,
+                    frequency_hz=center + conf.freq_hz,
+                    bandwidth_khz=125 if multi else BW_MAP.get(conf.bandwidth),
+                    spreading_factor=None if multi else conf.datarate,
+                )
+
         plan.validate_rf_mapping()
         radio_0_freq = plan.radio_0_freq_hz
 
@@ -522,6 +561,7 @@ class SX1302Wrapper:
             result = self._lib.lgw_rxif_setconf(i, ctypes.byref(conf))
             if result != LGW_HAL_SUCCESS:
                 raise RuntimeError(f"lgw_rxif_setconf({i}) failed")
+            record(i, conf, center)
 
         if plan.single_sf_channel:
             ch = plan.single_sf_channel
@@ -539,6 +579,8 @@ class SX1302Wrapper:
             result = self._lib.lgw_rxif_setconf(LGW_MULTI_NB, ctypes.byref(conf))
             if result != LGW_HAL_SUCCESS:
                 raise RuntimeError(f"lgw_rxif_setconf({LGW_MULTI_NB}) failed")
+            record(LGW_MULTI_NB, conf, center)
+        return channels
 
     def _configure_sx1261_for_spectral_scan(self) -> None:
         """Enable the SX1261 companion radio so spectral scan works.
