@@ -96,6 +96,7 @@ class MeshcoreUsbConfig:
     serial_port: Optional[str] = None
     baud_rate: int = 115200
     auto_detect: bool = True
+    companion_boot_time: float = 2.0
     connection_type: str = "serial"
     tcp_host: str = "127.0.0.1"
     tcp_port: int = 5000

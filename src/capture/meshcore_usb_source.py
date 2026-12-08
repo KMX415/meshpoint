@@ -51,6 +51,7 @@ class MeshcoreUsbCaptureSource(CaptureSource):
         baud_rate: int = 115200,
         auto_detect: bool = True,
         connection_type: str = "serial",
+        companion_boot_time: float = 2.0,
         tcp_host: str = "127.0.0.1",
         tcp_port: int = 5000,
     ):
@@ -58,11 +59,14 @@ class MeshcoreUsbCaptureSource(CaptureSource):
             raise ValueError("Unknown MeshCore transport")
         if connection_type == "tcp" and (not tcp_host or not 1 <= tcp_port <= 65535):
             raise ValueError("Invalid MeshCore TCP endpoint")
+        if not isinstance(companion_boot_time, (int, float)) or not 2 <= companion_boot_time <= 60:
+            raise ValueError("Invalid MeshCore companion boot time, must be 2-60 seconds.")
         self.connection_type = connection_type
         self._tcp_host, self._tcp_port = tcp_host, tcp_port
         self._configured_port = serial_port
         self._baud_rate = baud_rate
         self._auto_detect = auto_detect
+        self._companion_boot_time = companion_boot_time
         self._meshcore = None
         self._queue: asyncio.Queue = asyncio.Queue(maxsize=500)
         self._running = False
@@ -330,7 +334,7 @@ class MeshcoreUsbCaptureSource(CaptureSource):
                         self._resolved_port,
                         self._baud_rate,
                     )
-                    await asyncio.sleep(2.0)
+                    await asyncio.sleep(self._companion_boot_time)
 
                 await self._connect(self._resolved_port)
                 if self._connected:

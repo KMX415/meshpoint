@@ -40,6 +40,7 @@ capture:
     serial_port: null
     baud_rate: 115200
     auto_detect: true
+    companion_boot_time: 2.0
   meshtasticd:
     host: "127.0.0.1"
     port: 4403

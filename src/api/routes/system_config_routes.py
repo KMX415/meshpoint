@@ -41,6 +41,7 @@ class MeshcoreUsbUpdate(BaseModel):
     serial_port: Optional[str] = None
     baud_rate: Optional[int] = Field(None, ge=9600, le=921600)
     auto_detect: Optional[bool] = None
+    companion_boot_time: Optional[float] = Field(None, ge=2, le=60, allow_inf_nan=False)
     enable_source: Optional[bool] = None
 
 
@@ -133,6 +134,10 @@ async def update_meshcore_usb(
     if req.auto_detect is not None:
         mc_usb.auto_detect = req.auto_detect
         usb_updates["auto_detect"] = req.auto_detect
+        restart_needed = True
+    if req.companion_boot_time is not None:
+        mc_usb.companion_boot_time = req.companion_boot_time
+        usb_updates["companion_boot_time"] = req.companion_boot_time
         restart_needed = True
 
     sources = list(_config.capture.sources or [])
@@ -356,6 +361,7 @@ def _meshcore_usb_dict(mc_usb) -> dict:
         "serial_port": mc_usb.serial_port,
         "baud_rate": mc_usb.baud_rate,
         "auto_detect": mc_usb.auto_detect,
+        "companion_boot_time": mc_usb.companion_boot_time,
     }
 
 
