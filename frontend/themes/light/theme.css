@@ -1,0 +1,1176 @@
+/* Light (day) theme: overrides the canonical tokens from dashboard.css. */
+
+html[data-theme="light"] {
+    color-scheme: light;
+
+    --bg-primary: #eef2f7;
+    --bg-secondary: #f8fafc;
+    --bg-card: #ffffff;
+    --bg-glass: rgba(255, 255, 255, 0.85);
+    --border: #cbd5e1;
+    --border-glow: rgba(14, 116, 144, 0.35);
+    --text-primary: #0f172a;
+    --text-secondary: #334155;
+    --text-muted: #526076;
+    --accent-green: #047857;
+    --accent-cyan: #0e7490;
+    --accent-blue: #1d4ed8;
+    --accent-purple: #7e22ce;
+    --accent-amber: #a74b08;
+    --accent-red: #b91c1c;
+
+    --sidebar-bg: #ffffff;
+    --sidebar-border: #cbd5e1;
+    --sidebar-item-hover: rgba(14, 116, 144, 0.08);
+    --sidebar-item-active-bg: rgba(4, 120, 87, 0.12);
+
+    /* Older names that some stylesheets still read, with dark fallbacks. */
+    --card-bg: var(--bg-card);
+    --surface-0: var(--bg-primary);
+    --surface-1: var(--bg-card);
+    --surface-2: var(--bg-secondary);
+    --brand-amber: var(--accent-amber);
+    --accent: var(--accent-cyan);
+
+    /* Messages has its own token set. */
+    --msg-bg: var(--bg-card);
+    --msg-bg-deep: var(--bg-primary);
+    --msg-bg-strip: var(--bg-secondary);
+    --msg-border: var(--border);
+    --msg-border-strong: #94a3b8;
+    --msg-accent: var(--accent-amber);
+    --msg-accent-soft: rgba(167, 75, 8, 0.12);
+    --msg-text: var(--text-primary);
+    --msg-text-dim: var(--text-secondary);
+    --msg-text-faint: var(--text-muted);
+    --msg-mt: var(--accent-blue);
+    --msg-mc: var(--accent-green);
+    --msg-danger: var(--accent-red);
+}
+
+/* The dashboard map inverts OSM tiles for dark mode; show them as-is here. */
+html[data-theme="light"] #map .leaflet-tile-pane {
+    filter: none;
+}
+
+html[data-theme="light"] #map .leaflet-control-attribution {
+    background: var(--bg-glass) !important;
+}
+
+/* Settings pages declare their own palette. */
+html[data-theme="light"] .auth-panel {
+    --auth-card-bg: var(--bg-card);
+    --auth-card-border: var(--border);
+    --auth-input-bg: var(--bg-secondary);
+    --auth-input-border: var(--border);
+    --auth-danger: var(--accent-red);
+    --auth-success: var(--accent-green);
+}
+
+/* ---- Components with hardcoded dark colors ---- */
+
+/* css/dashboard.css */
+:where(html[data-theme="light"]) #map .leaflet-control-attribution {
+    background: var(--bg-card) !important;
+}
+:where(html[data-theme="light"]) .node-marker__diamond {
+    background: var(--accent-purple);
+}
+
+/* css/rf.css */
+:where(html[data-theme="light"]) .rf-panel__error {
+    color: var(--accent-red);
+}
+
+/* topbar/topbar.css */
+:where(html[data-theme="light"]) .topbar {
+    background: linear-gradient(
+        180deg,
+        var(--bg-card) 0%,
+        var(--bg-secondary) 100%
+    );
+}
+:where(html[data-theme="light"]) .topbar::after {
+    background: linear-gradient(
+        90deg,
+        transparent 0%,
+        rgba(6, 182, 212, 0.45) 50%,
+        transparent 100%
+    );
+}
+:where(html[data-theme="light"]) .topbar-action:hover {
+    background: color-mix(in srgb, var(--text-primary) 3%, transparent);
+}
+
+/* css/build_stamp.css */
+:where(html[data-theme="light"]) .build-stamp {
+    background: var(--bg-secondary);
+    border: 1px solid var(--border);
+}
+
+/* sidebar/telemetry_rail.css */
+:where(html[data-theme="light"]) .telemetry-rail__noise {
+    background: color-mix(in srgb, var(--text-primary) 2%, transparent);
+    border: 1px solid var(--border);
+}
+:where(html[data-theme="light"]) .telemetry-rail__rf-link {
+    border: 1px solid var(--border);
+    background: color-mix(in srgb, var(--text-primary) 2%, transparent);
+}
+:where(html[data-theme="light"]) .telemetry-rail__rf-link:hover,
+:where(html[data-theme="light"]) .telemetry-rail__rf-link:focus-visible {
+    background: color-mix(in srgb, var(--text-primary) 5%, transparent);
+    border-color: rgba(0, 229, 255, 0.22);
+}
+:where(html[data-theme="light"]) .telemetry-rail__rf-wrap[data-active="true"] .telemetry-rail__rf-link,
+:where(html[data-theme="light"]) .telemetry-rail__rf-link[aria-current="page"] {
+    background: rgba(0, 229, 255, 0.08);
+    border-color: rgba(0, 229, 255, 0.28);
+}
+
+/* css/reconnect_pill.css */
+:where(html[data-theme="light"]) .reconnect-pill {
+    background: var(--bg-card);
+}
+:where(html[data-theme="light"]) .reconnect-pill--reconnecting .reconnect-pill__dot {
+    background: var(--accent-amber, #f59e0b);
+}
+:where(html[data-theme="light"]) .reconnect-pill--syncing .reconnect-pill__dot {
+    background: var(--accent-cyan, #06b6d4);
+}
+:where(html[data-theme="light"]) .reconnect-pill--ready .reconnect-pill__dot {
+    background: var(--accent-green, #00e5a0);
+}
+
+/* css/init_checklist.css */
+:where(html[data-theme="light"]) .init-checklist {
+    background: radial-gradient(
+            ellipse at center,
+            var(--bg-secondary) 0%,
+            var(--bg-secondary) 60%,
+            transparent 100%
+        );
+}
+:where(html[data-theme="light"]) .init-checklist__row {
+    background: var(--bg-secondary);
+}
+:where(html[data-theme="light"]) .init-checklist__row--done {
+    background: rgba(0, 229, 160, 0.04);
+}
+:where(html[data-theme="light"]) .init-checklist__row--error {
+    background: rgba(239, 68, 68, 0.06);
+}
+
+/* css/since_line.css */
+:where(html[data-theme="light"]) .since-line {
+    border: 1px solid var(--border);
+}
+
+/* css/status_strip.css */
+:where(html[data-theme="light"]) .status-strip {
+    border: 1px solid var(--border);
+}
+:where(html[data-theme="light"]) .map-topology-hint {
+    background: var(--bg-card);
+}
+:where(html[data-theme="light"]) .mqtt-runtime {
+    border: 1px solid var(--border);
+}
+:where(html[data-theme="light"]) .mqtt-runtime--offline {
+    border-color: rgba(239, 68, 68, 0.25);
+}
+
+/* css/command_palette.css */
+:where(html[data-theme="light"]) .cmd-palette__panel {
+    background: linear-gradient(180deg, var(--bg-card) 0%, var(--bg-card) 100%);
+}
+:where(html[data-theme="light"]) .cmd-palette__input {
+    border-bottom: 1px solid var(--border);
+}
+
+/* css/keymap_overlay.css */
+:where(html[data-theme="light"]) .keymap__panel {
+    background: linear-gradient(180deg, var(--bg-card) 0%, var(--bg-card) 100%);
+    border: 1px solid var(--border);
+}
+:where(html[data-theme="light"]) .keymap__header {
+    border-bottom: 1px solid var(--border);
+}
+:where(html[data-theme="light"]) .keymap__group li {
+    border-bottom: 1px dashed var(--border);
+}
+:where(html[data-theme="light"]) .keymap__keys kbd,
+:where(html[data-theme="light"]) .keymap__hint kbd {
+    background: color-mix(in srgb, var(--text-primary) 5%, transparent);
+    border: 1px solid var(--border);
+    border-bottom-color: var(--border);
+}
+
+/* css/node_cards.css */
+:where(html[data-theme="light"]) .nc-controls {
+    background: var(--bg-secondary);
+}
+:where(html[data-theme="light"]) .nc-chip {
+    background: color-mix(in srgb, var(--text-primary) 4%, transparent);
+}
+:where(html[data-theme="light"]) .nc-chip--excellent {
+    color: var(--accent-green);
+    background: rgba(0, 230, 118, 0.1);
+}
+:where(html[data-theme="light"]) .nc-chip--good {
+    color: var(--accent-cyan);
+    background: rgba(78, 205, 196, 0.1);
+}
+:where(html[data-theme="light"]) .nc-chip--fair {
+    color: var(--accent-amber);
+    background: rgba(255, 213, 79, 0.1);
+}
+:where(html[data-theme="light"]) .nc-chip--poor {
+    color: var(--accent-red);
+    background: rgba(255, 82, 82, 0.1);
+}
+:where(html[data-theme="light"]) .nc-chip--telem {
+    color: var(--accent-cyan);
+    background: rgba(6, 182, 212, 0.08);
+}
+:where(html[data-theme="light"]) .nc-chip--meta {
+    color: var(--text-muted);
+    background: color-mix(in srgb, var(--text-primary) 3%, transparent);
+}
+:where(html[data-theme="light"]) .nc-chip--band {
+    color: var(--accent-purple);
+    background: rgba(168, 85, 247, 0.1);
+}
+:where(html[data-theme="light"]) .nc-chip--id {
+    color: var(--text-muted);
+}
+:where(html[data-theme="light"]) .nc-bar {
+    background: color-mix(in srgb, var(--text-primary) 12%, transparent);
+}
+:where(html[data-theme="light"]) .nc-chip--excellent .nc-bar.active {
+    background: var(--accent-green);
+}
+:where(html[data-theme="light"]) .nc-chip--good .nc-bar.active {
+    background: var(--accent-cyan);
+}
+:where(html[data-theme="light"]) .nc-chip--fair .nc-bar.active {
+    background: var(--accent-amber);
+}
+:where(html[data-theme="light"]) .nc-chip--poor .nc-bar.active {
+    background: var(--accent-red);
+}
+
+/* css/node_drawer.css */
+:where(html[data-theme="light"]) .nd-close:hover {
+    background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+}
+
+/* css/messaging.css */
+:where(html[data-theme="light"]) .msg-sidebar {
+    background: linear-gradient(180deg, color-mix(in srgb, var(--text-primary) 2%, transparent) 0%, transparent 100%), var(--msg-bg);
+}
+:where(html[data-theme="light"]) .msg-icon-btn {
+    background: color-mix(in srgb, var(--text-primary) 4%, transparent);
+}
+:where(html[data-theme="light"]) .msg-icon-btn:hover {
+    background: var(--msg-accent-soft);
+}
+:where(html[data-theme="light"]) .msg-icon-btn--active {
+    background: var(--msg-accent-soft);
+}
+:where(html[data-theme="light"]) .msg-pill-btn {
+    background: color-mix(in srgb, var(--text-primary) 4%, transparent);
+}
+:where(html[data-theme="light"]) .msg-pill-btn--accent {
+    background: var(--msg-accent);
+    color: #fff;
+}
+:where(html[data-theme="light"]) .msg-protocol-toggle {
+    background: var(--bg-secondary);
+}
+:where(html[data-theme="light"]) .msg-sidebar__list::-webkit-scrollbar-thumb {
+    background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+}
+:where(html[data-theme="light"]) .msg-convo:hover {
+    background: color-mix(in srgb, var(--text-primary) 4%, transparent);
+}
+:where(html[data-theme="light"]) .msg-convo--active {
+    background: var(--msg-accent-soft);
+}
+:where(html[data-theme="light"]) .msg-convo__icon {
+    color: #fff;
+}
+:where(html[data-theme="light"]) .msg-convo__icon--channel {
+    background: color-mix(in srgb, var(--text-primary) 4%, transparent);
+    color: var(--msg-text-dim);
+}
+:where(html[data-theme="light"]) .msg-convo--channel .msg-convo__icon--channel,
+:where(html[data-theme="light"]) .msg-convo--active .msg-convo__icon--channel {
+    color: var(--msg-accent);
+}
+:where(html[data-theme="light"]) .msg-convo__proto-badge {
+    color: #fff;
+}
+:where(html[data-theme="light"]) .msg-convo__unread {
+    color: #fff;
+}
+:where(html[data-theme="light"]) .msg-chat__header {
+    background: linear-gradient(180deg, color-mix(in srgb, var(--text-primary) 3%, transparent) 0%, transparent 100%), var(--msg-bg-strip);
+}
+:where(html[data-theme="light"]) .msg-chat__avatar {
+    color: #fff;
+}
+:where(html[data-theme="light"]) .msg-chat__avatar--channel {
+    color: var(--msg-accent);
+}
+:where(html[data-theme="light"]) .msg-chat__protocol-badge {
+    color: #fff;
+}
+:where(html[data-theme="light"]) .msg-chat__messages::-webkit-scrollbar-thumb {
+    background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+}
+:where(html[data-theme="light"]) .msg-chat__placeholder-icon {
+    background: radial-gradient(60% 60% at 50% 40%, rgba(255, 184, 77, 0.12) 0%, transparent 100%),
+        color-mix(in srgb, var(--text-primary) 3%, transparent);
+}
+:where(html[data-theme="light"]) .msg-chat__placeholder-tag {
+    color: #fff;
+}
+:where(html[data-theme="light"]) .msg-chat__placeholder-tag--all {
+    background: color-mix(in srgb, var(--text-primary) 12%, transparent);
+    color: var(--msg-text-dim);
+}
+:where(html[data-theme="light"]) .msg-chat__placeholder-tag--mt {
+    background: var(--msg-mt);
+}
+:where(html[data-theme="light"]) .msg-chat__placeholder-tag--mc {
+    background: var(--msg-mc);
+}
+:where(html[data-theme="light"]) .msg-bubble--sent {
+    background: linear-gradient(135deg, var(--accent-amber) 0%, var(--accent-amber) 100%);
+    color: #fff;
+}
+:where(html[data-theme="light"]) .msg-bubble--received {
+    background: color-mix(in srgb, var(--text-primary) 4%, transparent);
+    color: var(--msg-text);
+}
+:where(html[data-theme="light"]) .sig-bar {
+    background: color-mix(in srgb, var(--text-primary) 12%, transparent);
+}
+:where(html[data-theme="light"]) .msg-signal--excellent .sig-bar.active {
+    background: var(--msg-mc);
+}
+:where(html[data-theme="light"]) .msg-signal--good .sig-bar.active {
+    background: var(--msg-mt);
+}
+:where(html[data-theme="light"]) .msg-signal--fair .sig-bar.active {
+    background: var(--msg-accent);
+}
+:where(html[data-theme="light"]) .msg-signal--poor .sig-bar.active {
+    background: var(--msg-danger);
+}
+:where(html[data-theme="light"]) .msg-compose__input {
+    background: var(--bg-secondary);
+}
+:where(html[data-theme="light"]) .msg-compose__input:focus {
+    background: rgba(255, 184, 77, 0.04);
+}
+:where(html[data-theme="light"]) .msg-compose__send {
+    color: #fff;
+}
+:where(html[data-theme="light"]) .msg-modal__search {
+    background: var(--bg-secondary);
+}
+:where(html[data-theme="light"]) .msg-contact:hover {
+    background: color-mix(in srgb, var(--text-primary) 4%, transparent);
+}
+:where(html[data-theme="light"]) .msg-contact__protocol {
+    color: #fff;
+}
+
+/* css/radio.css */
+:where(html[data-theme="light"]) .r-input {
+    background: var(--bg-secondary);
+}
+:where(html[data-theme="light"]) .r-select {
+    background: var(--bg-secondary);
+}
+:where(html[data-theme="light"]) .r-switch__track {
+    background: var(--bg-card);
+}
+:where(html[data-theme="light"]) .r-switch__track::before {
+    background: var(--text-muted);
+}
+:where(html[data-theme="light"]) .r-switch input:checked + .r-switch__track {
+    background: rgba(6, 182, 212, 0.18);
+}
+:where(html[data-theme="light"]) .r-switch input:checked + .r-switch__track::before {
+    background: var(--accent-cyan);
+}
+:where(html[data-theme="light"]) .r-btn--primary {
+    color: #fff;
+}
+:where(html[data-theme="light"]) .r-btn--secondary {
+    color: var(--text-secondary);
+}
+:where(html[data-theme="light"]) .r-btn--secondary:hover {
+    color: var(--accent-cyan);
+}
+:where(html[data-theme="light"]) .r-btn--warn {
+    color: var(--accent-amber);
+}
+
+/* css/radio_cards.css */
+:where(html[data-theme="light"]) .status-lamp {
+    background: var(--bg-secondary);
+}
+:where(html[data-theme="light"]) .status-lamp--ready {
+    background: rgba(0, 229, 160, 0.08);
+}
+:where(html[data-theme="light"]) .status-lamp--ready .status-lamp__dot {
+    background: var(--accent-green);
+}
+:where(html[data-theme="light"]) .status-lamp--warn {
+    background: rgba(245, 158, 11, 0.08);
+}
+:where(html[data-theme="light"]) .status-lamp--warn .status-lamp__dot {
+    background: var(--accent-amber);
+}
+:where(html[data-theme="light"]) .status-lamp--off {
+    background: rgba(239, 68, 68, 0.08);
+}
+:where(html[data-theme="light"]) .status-lamp--off .status-lamp__dot {
+    background: var(--accent-red);
+}
+:where(html[data-theme="light"]) .duty-gauge__arc-bg {
+    stroke: var(--text-muted);
+}
+:where(html[data-theme="light"]) .r-readout {
+    background: var(--bg-secondary);
+}
+
+/* css/radio_channels.css */
+:where(html[data-theme="light"]) .ch-table__name-input:focus {
+    background: var(--bg-secondary);
+}
+
+/* css/radio_readout.css */
+:where(html[data-theme="light"]) .r-readout-row {
+    border-bottom: 1px solid var(--border);
+}
+:where(html[data-theme="light"]) .r-readout-row:last-child {
+    border-bottom: 0;
+}
+:where(html[data-theme="light"]) .ch-table--readout tbody td {
+    border-bottom: 1px solid var(--border);
+}
+:where(html[data-theme="light"]) .ch-table--readout tbody tr:last-child td {
+    border-bottom: 0;
+}
+:where(html[data-theme="light"]) .ch-table__pill--off {
+    background: color-mix(in srgb, var(--text-primary) 3%, transparent);
+}
+@media (max-width: 720px) {
+:where(html[data-theme="light"]) .ch-table--readout tbody tr {
+    border-bottom: 1px solid var(--border);
+}
+}
+
+/* css/stats.css */
+:where(html[data-theme="light"]) .stats-hero__number {
+    color: var(--accent-cyan);
+}
+:where(html[data-theme="light"]) .stats-section__title {
+    color: var(--text-muted);
+}
+:where(html[data-theme="light"]) .stats-signal-num__value {
+    color: var(--accent-cyan);
+}
+:where(html[data-theme="light"]) .stats-card__desc {
+    color: var(--text-muted);
+}
+:where(html[data-theme="light"]) .stats-range-card__desc {
+    color: var(--text-muted);
+}
+:where(html[data-theme="light"]) .stats-range-card__miles {
+    color: var(--accent-cyan);
+}
+:where(html[data-theme="light"]) .stats-range-card__detail {
+    color: var(--text-muted);
+}
+:where(html[data-theme="light"]) .stats-range-bar__fill {
+    background: linear-gradient(90deg, var(--accent-cyan), var(--accent-green));
+}
+:where(html[data-theme="light"]) .stats-range-bar__fill--mesh {
+    background: linear-gradient(90deg, var(--accent-purple), var(--accent-amber));
+}
+:where(html[data-theme="light"]) .stats-proto-fill {
+    background: var(--accent-cyan);
+}
+:where(html[data-theme="light"]) .stats-proto-count {
+    color: var(--text-muted);
+}
+
+/* css/settings.css */
+:where(html[data-theme="light"]) .auth-panel {
+    color: var(--text-primary);
+}
+:where(html[data-theme="light"]) .auth-panel__subtitle {
+    color: var(--text-secondary);
+}
+:where(html[data-theme="light"]) .auth-card__hint {
+    color: var(--text-secondary);
+}
+:where(html[data-theme="light"]) .auth-field__label {
+    color: var(--text-secondary);
+}
+:where(html[data-theme="light"]) .auth-field__input {
+    color: var(--text-primary);
+}
+:where(html[data-theme="light"]) .auth-field__input:focus {
+    background: color-mix(in srgb, var(--text-primary) 7%, transparent);
+}
+:where(html[data-theme="light"]) .auth-button--primary {
+    color: #fff;
+}
+:where(html[data-theme="light"]) .auth-button--ghost {
+    color: var(--text-primary);
+}
+:where(html[data-theme="light"]) .auth-button--ghost:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--text-primary) 5%, transparent);
+}
+:where(html[data-theme="light"]) .auth-button--danger {
+    background: rgba(255, 107, 107, 0.12);
+    color: var(--auth-danger);
+}
+:where(html[data-theme="light"]) .auth-button--danger:hover:not(:disabled) {
+    background: rgba(255, 107, 107, 0.2);
+}
+:where(html[data-theme="light"]) .auth-strength span {
+    background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+}
+:where(html[data-theme="light"]) .auth-strength[data-strength="1"] span:nth-child(-n+1) {
+    background: var(--accent-red);
+}
+:where(html[data-theme="light"]) .auth-strength[data-strength="2"] span:nth-child(-n+2) {
+    background: var(--accent-amber);
+}
+:where(html[data-theme="light"]) .auth-strength[data-strength="3"] span:nth-child(-n+3) {
+    background: var(--accent-amber);
+}
+:where(html[data-theme="light"]) .auth-strength[data-strength="4"] span:nth-child(-n+4) {
+    background: var(--accent-green);
+}
+:where(html[data-theme="light"]) .auth-strength[data-strength="5"] span:nth-child(-n+5) {
+    background: var(--auth-success);
+}
+:where(html[data-theme="light"]) .auth-status[data-kind="pending"] {
+    color: var(--text-secondary);
+}
+:where(html[data-theme="light"]) .auth-preset {
+    border: 1px solid var(--border);
+    background: color-mix(in srgb, var(--text-primary) 4%, transparent);
+    color: var(--text-primary);
+}
+:where(html[data-theme="light"]) .auth-preset:hover {
+    background: rgba(255, 184, 77, 0.08);
+    border-color: rgba(255, 184, 77, 0.32);
+    color: var(--auth-accent, #ffb84d);
+}
+:where(html[data-theme="light"]) .auth-preset--active {
+    background: rgba(255, 184, 77, 0.18);
+    border-color: rgba(255, 184, 77, 0.55);
+    color: var(--auth-accent, #ffb84d);
+}
+:where(html[data-theme="light"]) .auth-readout {
+    color: var(--text-primary);
+}
+:where(html[data-theme="light"]) .auth-pill[data-state="disabled"] {
+    background: color-mix(in srgb, var(--text-primary) 6%, transparent);
+    color: var(--text-muted);
+}
+:where(html[data-theme="light"]) .update-panel {
+    color: var(--text-primary);
+}
+:where(html[data-theme="light"]) .update-panel__subtitle {
+    color: var(--text-secondary);
+}
+:where(html[data-theme="light"]) .update-card {
+    background: color-mix(in srgb, var(--text-primary) 4%, transparent);
+    border: 1px solid var(--border);
+}
+:where(html[data-theme="light"]) .update-card__description {
+    color: var(--text-secondary);
+}
+:where(html[data-theme="light"]) .update-card__description[data-tier="rc"] {
+    color: var(--brand-amber, #ffb84d);
+}
+:where(html[data-theme="light"]) .update-card__description[data-tier="experimental"] {
+    color: var(--accent-cyan, #4ecdc4);
+}
+:where(html[data-theme="light"]) .update-card__description[data-tier="custom"] {
+    color: var(--accent-red);
+}
+:where(html[data-theme="light"]) .update-sync-status {
+    color: var(--text-secondary);
+}
+:where(html[data-theme="light"]) .update-sync-status[data-kind="behind"] {
+    color: var(--brand-amber, #ffb84d);
+}
+:where(html[data-theme="light"]) .update-sync-status[data-kind="ok"] {
+    color: var(--accent-green, #22c55e);
+}
+:where(html[data-theme="light"]) .update-sync-status[data-kind="error"] {
+    color: var(--accent-red);
+}
+:where(html[data-theme="light"]) .update-rollback-hint {
+    color: var(--text-secondary);
+}
+:where(html[data-theme="light"]) .update-field__label {
+    color: var(--text-secondary);
+}
+:where(html[data-theme="light"]) .update-field__input {
+    background: color-mix(in srgb, var(--text-primary) 5%, transparent);
+    border: 1px solid var(--border);
+    color: var(--text-primary);
+}
+:where(html[data-theme="light"]) select.update-field__input option {
+    background-color: var(--bg-card);
+    color: var(--text-primary);
+}
+:where(html[data-theme="light"]) select.update-field__input option:checked {
+    background-color: var(--accent-cyan);
+    color: var(--bg-primary);
+}
+:where(html[data-theme="light"]) .update-version {
+    background: color-mix(in srgb, var(--text-primary) 3%, transparent);
+    border: 1px solid var(--border);
+}
+:where(html[data-theme="light"]) .update-version__label {
+    color: var(--text-muted);
+}
+:where(html[data-theme="light"]) .update-version__branch {
+    color: var(--text-secondary);
+}
+:where(html[data-theme="light"]) .update-status[data-kind="error"] {
+    color: var(--accent-red);
+}
+:where(html[data-theme="light"]) .update-status[data-kind="success"] {
+    color: var(--accent-green);
+}
+:where(html[data-theme="light"]) .update-status[data-kind="pending"] {
+    color: var(--text-secondary);
+}
+:where(html[data-theme="light"]) .update-progress__title {
+    color: var(--text-primary);
+}
+:where(html[data-theme="light"]) .update-progress__branch {
+    color: var(--text-secondary);
+}
+:where(html[data-theme="light"]) .update-progress__meter {
+    background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+}
+:where(html[data-theme="light"]) .update-progress__elapsed {
+    color: var(--text-secondary);
+}
+:where(html[data-theme="light"]) .update-progress__hint {
+    color: var(--text-secondary);
+}
+:where(html[data-theme="light"]) .update-progress__step {
+    color: var(--text-muted);
+}
+:where(html[data-theme="light"]) .update-progress__step[data-status="ok"] {
+    color: var(--text-primary);
+}
+:where(html[data-theme="light"]) .update-progress__step[data-status="error"] {
+    color: var(--accent-red);
+}
+:where(html[data-theme="light"]) .update-progress__step-icon {
+    background: color-mix(in srgb, var(--text-primary) 18%, transparent);
+}
+:where(html[data-theme="light"]) .update-progress__step[data-status="pending"] .update-progress__step-icon {
+    background: color-mix(in srgb, var(--text-primary) 12%, transparent);
+}
+:where(html[data-theme="light"]) .update-progress__step[data-status="active"] {
+    color: var(--text-primary);
+}
+:where(html[data-theme="light"]) .update-progress__step[data-status="active"] .update-progress__step-icon {
+    background: var(--accent-cyan, #00e5ff);
+}
+:where(html[data-theme="light"]) .update-progress__step[data-status="ok"] .update-progress__step-icon {
+    background: var(--accent-green);
+}
+:where(html[data-theme="light"]) .update-progress__step[data-status="error"] .update-progress__step-icon {
+    background: var(--accent-red);
+}
+:where(html[data-theme="light"]) .update-progress__terminal {
+    border: 1px solid var(--border);
+    background: var(--bg-secondary);
+}
+:where(html[data-theme="light"]) .update-progress__terminal-label {
+    color: var(--text-secondary);
+    border-bottom: 1px solid var(--border);
+}
+:where(html[data-theme="light"]) .update-progress__terminal-body {
+    color: var(--text-primary);
+}
+:where(html[data-theme="light"]) .update-log {
+    background: color-mix(in srgb, var(--text-primary) 4%, transparent);
+    border: 1px solid var(--border);
+}
+:where(html[data-theme="light"]) .update-log__summary {
+    border-bottom: 1px solid var(--border);
+}
+:where(html[data-theme="light"]) .update-log__summary p {
+    color: var(--text-primary);
+}
+:where(html[data-theme="light"]) .update-log__summary[data-status="success"] .update-log__status {
+    color: var(--accent-green);
+}
+:where(html[data-theme="light"]) .update-log__summary[data-status="error"] .update-log__status {
+    color: var(--accent-red);
+}
+:where(html[data-theme="light"]) .update-log__sha {
+    color: var(--text-secondary);
+}
+:where(html[data-theme="light"]) .update-log__step details {
+    border: 1px solid var(--border);
+    background: var(--bg-secondary);
+}
+:where(html[data-theme="light"]) .update-log__step[data-status="error"] details {
+    border-color: rgba(255, 107, 107, 0.32);
+}
+:where(html[data-theme="light"]) .update-log__step-cmd {
+    color: var(--text-secondary);
+}
+:where(html[data-theme="light"]) .update-log__step-rc {
+    color: var(--text-muted);
+}
+:where(html[data-theme="light"]) .update-log__stream {
+    background: var(--bg-secondary);
+    border-top: 1px solid var(--border);
+    color: var(--text-primary);
+}
+:where(html[data-theme="light"]) .update-log__stream--err {
+    color: var(--accent-red);
+}
+:where(html[data-theme="light"]) .update-release-notes {
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+}
+:where(html[data-theme="light"]) .update-release-notes__eyebrow {
+    color: var(--accent-cyan);
+}
+:where(html[data-theme="light"]) .update-release-notes__title {
+    color: var(--text-primary);
+}
+:where(html[data-theme="light"]) .update-release-notes__date {
+    color: var(--text-secondary);
+}
+:where(html[data-theme="light"]) .update-release-notes__bullet {
+    color: var(--text-primary);
+}
+:where(html[data-theme="light"]) .update-release-notes__bullet::before {
+    color: var(--accent-cyan);
+}
+:where(html[data-theme="light"]) .update-release-notes__bullet-headline {
+    color: var(--text-primary);
+}
+:where(html[data-theme="light"]) .update-release-notes__bullet-detail {
+    color: var(--text-secondary);
+}
+:where(html[data-theme="light"]) .update-release-notes__empty,
+:where(html[data-theme="light"]) .update-release-notes__error {
+    color: var(--text-secondary);
+}
+:where(html[data-theme="light"]) .update-release-notes[data-state="error"] .update-release-notes__error {
+    color: var(--accent-red);
+}
+:where(html[data-theme="light"]) .dangerous-panel {
+    color: var(--text-primary);
+}
+:where(html[data-theme="light"]) .dangerous-panel__head--secondary {
+    border-top: 1px solid var(--border);
+}
+:where(html[data-theme="light"]) .backup-card__summary {
+    color: var(--text-secondary);
+}
+:where(html[data-theme="light"]) .dangerous-panel__title {
+    color: var(--text-primary);
+}
+:where(html[data-theme="light"]) .dangerous-panel__head--secondary .dangerous-panel__title {
+    color: var(--accent-red);
+}
+:where(html[data-theme="light"]) .dangerous-panel__subtitle {
+    color: var(--text-secondary);
+}
+:where(html[data-theme="light"]) .dangerous-card__pill {
+    color: var(--accent-red);
+}
+:where(html[data-theme="light"]) .dangerous-card__description {
+    color: var(--text-secondary);
+}
+:where(html[data-theme="light"]) .dangerous-card__result[data-kind="success"] {
+    color: var(--accent-green);
+}
+:where(html[data-theme="light"]) .dangerous-card__result[data-kind="error"] {
+    color: var(--accent-red);
+}
+:where(html[data-theme="light"]) .dangerous-card__result[data-kind="pending"] {
+    color: var(--text-secondary);
+}
+:where(html[data-theme="light"]) .dangerous-panel__status[data-kind="error"] {
+    color: var(--accent-red);
+}
+
+/* css/update_commits.css */
+:where(html[data-theme="light"]) .update-history {
+    background: linear-gradient(
+            165deg,
+            rgba(6, 182, 212, 0.07) 0%,
+            var(--bg-secondary) 42%,
+            var(--bg-secondary) 100%
+        );
+}
+:where(html[data-theme="light"]) .update-history[data-state="behind"] .update-history__badge {
+    background: rgba(245, 158, 11, 0.12);
+}
+:where(html[data-theme="light"]) .update-history[data-state="current"] .update-history__badge {
+    background: rgba(0, 229, 160, 0.1);
+}
+:where(html[data-theme="light"]) .update-history__row--seen:hover {
+    background: color-mix(in srgb, var(--text-primary) 3%, transparent);
+}
+:where(html[data-theme="light"]) .update-history__row--new .update-history__rail::after {
+    background: var(--accent-amber, #f59e0b);
+}
+:where(html[data-theme="light"]) .update-history__row--seen .update-history__rail::after {
+    background: var(--bg-secondary, #111827);
+}
+:where(html[data-theme="light"]) .update-history__pill {
+    color: #fff;
+}
+
+/* css/configuration.css */
+:where(html[data-theme="light"]) [data-section^="configuration/"] {
+    color: var(--text-primary);
+}
+:where(html[data-theme="light"]) [data-section^="configuration/"] .section__placeholder {
+    color: var(--text-secondary);
+}
+:where(html[data-theme="light"]) .cfg-card {
+    background: color-mix(in srgb, var(--text-primary) 4%, transparent);
+    border: 1px solid var(--border);
+}
+:where(html[data-theme="light"]) .cfg-card__hint {
+    color: var(--text-secondary);
+}
+:where(html[data-theme="light"]) .cfg-field__label {
+    color: var(--text-secondary);
+}
+:where(html[data-theme="light"]) .cfg-field__hint {
+    color: var(--text-secondary);
+}
+:where(html[data-theme="light"]) .cfg-field__hint code {
+    color: var(--brand-amber, #ffb84d);
+}
+:where(html[data-theme="light"]) .cfg-field__input {
+    background: color-mix(in srgb, var(--text-primary) 5%, transparent);
+    border: 1px solid var(--border);
+    color: var(--text-primary);
+}
+:where(html[data-theme="light"]) .cfg-field__input:focus {
+    border-color: var(--brand-amber, #ffb84d);
+    background: color-mix(in srgb, var(--text-primary) 7%, transparent);
+}
+:where(html[data-theme="light"]) select.cfg-field__input option {
+    background-color: var(--bg-card, #1a1d27);
+    color: var(--text-primary, #f3f4f6);
+}
+:where(html[data-theme="light"]) select.cfg-field__input option:checked {
+    background-color: var(--accent-cyan, #06b6d4);
+    color: var(--bg-primary, #0d0f15);
+}
+:where(html[data-theme="light"]) .cfg-fieldset {
+    border: 1px solid var(--border);
+}
+:where(html[data-theme="light"]) .cfg-fieldset__legend {
+    color: var(--text-secondary);
+}
+:where(html[data-theme="light"]) .cfg-status[data-kind="error"] {
+    color: var(--accent-red);
+}
+:where(html[data-theme="light"]) .cfg-status[data-kind="success"] {
+    color: var(--accent-green);
+}
+:where(html[data-theme="light"]) .cfg-status[data-kind="pending"] {
+    color: var(--text-secondary);
+}
+:where(html[data-theme="light"]) .cfg-preview {
+    background: var(--bg-secondary);
+    border: 1px solid var(--border);
+}
+:where(html[data-theme="light"]) .cfg-preview__label {
+    color: var(--text-muted);
+}
+:where(html[data-theme="light"]) .cfg-toast {
+    background: var(--bg-card);
+    color: var(--text-primary);
+    border: 1px solid var(--border);
+}
+:where(html[data-theme="light"]) .cfg-field--inline {
+    border: 1px solid var(--border);
+}
+:where(html[data-theme="light"]) .cfg-field__hint {
+    color: var(--text-secondary);
+}
+:where(html[data-theme="light"]) .cfg-radio {
+    color: var(--text-primary);
+}
+:where(html[data-theme="light"]) .cfg-chip {
+    background: color-mix(in srgb, var(--text-primary) 4%, transparent);
+    border: 1px solid var(--border);
+    color: var(--text-primary);
+}
+:where(html[data-theme="light"]) .cfg-chip:hover {
+    background: color-mix(in srgb, var(--text-primary) 7%, transparent);
+    border-color: rgba(255, 184, 77, 0.4);
+}
+:where(html[data-theme="light"]) .cfg-chip--selected {
+    background: rgba(255, 184, 77, 0.18);
+    border-color: var(--brand-amber, #ffb84d);
+    color: var(--brand-amber, #ffb84d);
+}
+:where(html[data-theme="light"]) .cfg-chip--off {
+    color: var(--text-secondary);
+}
+:where(html[data-theme="light"]) .cfg-chip--off.cfg-chip--selected {
+    color: var(--brand-amber, #ffb84d);
+}
+:where(html[data-theme="light"]) .cfg-chip__hint {
+    color: var(--text-muted);
+}
+:where(html[data-theme="light"]) .cfg-empty {
+    background: color-mix(in srgb, var(--text-primary) 2%, transparent);
+    border: 1px dashed var(--border);
+}
+:where(html[data-theme="light"]) .cfg-empty__title {
+    color: var(--text-primary);
+}
+:where(html[data-theme="light"]) .cfg-empty__body {
+    color: var(--text-secondary);
+}
+:where(html[data-theme="light"]) .cfg-mc-status__lamp {
+    background: var(--accent-green);
+}
+:where(html[data-theme="light"]) .cfg-mc-status__name {
+    color: var(--text-primary);
+}
+:where(html[data-theme="light"]) .cfg-mc-identity {
+    background: var(--bg-secondary);
+    border: 1px solid var(--border);
+}
+:where(html[data-theme="light"]) .cfg-mc-identity .cfg-field__hint {
+    color: var(--text-secondary);
+}
+:where(html[data-theme="light"]) .cfg-mc-readout {
+    background: var(--bg-secondary);
+    border: 1px solid var(--border);
+}
+:where(html[data-theme="light"]) .cfg-mc-readout__label {
+    color: var(--text-muted);
+}
+:where(html[data-theme="light"]) .cfg-quick-deploy__qr {
+    background: var(--bg-secondary);
+    border: 1px solid var(--border);
+}
+:where(html[data-theme="light"]) .cfg-firmware-output {
+    background: color-mix(in srgb, var(--text-primary) 4%, transparent);
+    border: 1px solid var(--border);
+    color: var(--text-primary);
+}
+:where(html[data-theme="light"]) .cfg-callout {
+    color: var(--text-primary);
+}
+:where(html[data-theme="light"]) .wismesh-hero__pill {
+    background: var(--bg-secondary);
+}
+
+/* css/gps.css */
+:where(html[data-theme="light"]) .gps-hero {
+    background: var(--bg-secondary);
+}
+:where(html[data-theme="light"]) .gps-skyplot__ring {
+    stroke: var(--accent-cyan);
+}
+:where(html[data-theme="light"]) .gps-skyplot__ring--horizon {
+    stroke: var(--accent-cyan);
+}
+:where(html[data-theme="light"]) .gps-skyplot__crosshair {
+    stroke: var(--accent-cyan);
+}
+:where(html[data-theme="light"]) .gps-skyplot__zenith {
+    fill: var(--accent-cyan);
+}
+:where(html[data-theme="light"]) .gps-skyplot__cardinals text {
+    fill: var(--text-secondary);
+}
+:where(html[data-theme="light"]) .gps-skyplot__sat--used .gps-skyplot__sat-shape {
+    stroke: var(--text-secondary);
+}
+:where(html[data-theme="light"]) .gps-skyplot__sat--visible .gps-skyplot__sat-shape {
+    stroke: var(--text-muted);
+}
+:where(html[data-theme="light"]) .gps-skyplot__sat--weak .gps-skyplot__sat-shape {
+    fill: var(--text-muted);
+    stroke: var(--text-muted);
+}
+:where(html[data-theme="light"]) .gps-skyplot__sat-label {
+    fill: var(--text-secondary);
+}
+:where(html[data-theme="light"]) .gps-skyplot__tooltip {
+    background: var(--bg-card);
+    color: var(--text-primary);
+}
+:where(html[data-theme="light"]) .gps-stats__lamp {
+    border: 1px solid var(--border);
+    background: var(--bg-secondary);
+}
+:where(html[data-theme="light"]) .gps-stats__lamp-dot {
+    background: color-mix(in srgb, var(--text-primary) 30%, transparent);
+}
+:where(html[data-theme="light"]) .gps-stats__lamp[data-mode="0"] .gps-stats__lamp-dot,
+:where(html[data-theme="light"]) .gps-stats__lamp[data-mode="1"] .gps-stats__lamp-dot {
+    background: var(--accent-red);
+}
+:where(html[data-theme="light"]) .gps-stats__lamp[data-mode="2"] .gps-stats__lamp-dot {
+    background: var(--accent-amber, #f59e0b);
+}
+:where(html[data-theme="light"]) .gps-stats__lamp[data-mode="3"] .gps-stats__lamp-dot {
+    background: var(--accent-green);
+}
+:where(html[data-theme="light"]) .gps-stats__lamp-label {
+    color: var(--text-primary);
+}
+:where(html[data-theme="light"]) .gps-stats__label {
+    color: var(--text-secondary);
+}
+:where(html[data-theme="light"]) .gps-stats__value {
+    color: var(--text-primary);
+}
+:where(html[data-theme="light"]) .gps-stats__grid--meta .gps-stats__value {
+    color: var(--text-secondary);
+}
+:where(html[data-theme="light"]) .gps-stats__error {
+    color: var(--accent-red);
+}
+:where(html[data-theme="light"]) .gps-source-switch {
+    background: var(--bg-secondary);
+}
+:where(html[data-theme="light"]) .gps-source-chip {
+    color: var(--text-secondary);
+}
+:where(html[data-theme="light"]) .gps-source-chip:has(input:checked) {
+    color: var(--accent-cyan, #22d3ee);
+}
+:where(html[data-theme="light"]) .gps-source-chip:hover {
+    color: var(--text-primary);
+}
+
+/* css/terminal.css */
+:where(html[data-theme="light"]) .terminal-panel__status {
+    background: color-mix(in srgb, var(--text-primary) 6%, transparent);
+}
+:where(html[data-theme="light"]) .terminal-panel__status::before {
+    background: currentColor;
+}
+:where(html[data-theme="light"]) .terminal-panel__status[data-state="connecting"] {
+    background: rgba(255, 184, 77, 0.15);
+}
+:where(html[data-theme="light"]) .terminal-panel__status[data-state="connected"] {
+    background: rgba(158, 206, 106, 0.15);
+}
+:where(html[data-theme="light"]) .terminal-panel__status[data-state="error"] {
+    background: rgba(247, 118, 142, 0.15);
+}
+:where(html[data-theme="light"]) .terminal-button {
+    background: color-mix(in srgb, var(--text-primary) 3%, transparent);
+}
+:where(html[data-theme="light"]) .terminal-button:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--text-primary) 6%, transparent);
+}
+:where(html[data-theme="light"]) .terminal-button--primary {
+    background: var(--term-accent);
+    color: #fff;
+}
+:where(html[data-theme="light"]) .terminal-button--primary:hover:not(:disabled) {
+    background: var(--accent-amber);
+    color: #fff;
+}
+:where(html[data-theme="light"]) .terminal-button--ghost {
+    background: transparent;
+}
+:where(html[data-theme="light"]) .terminal-button--danger {
+    color: var(--term-danger);
+}
+:where(html[data-theme="light"]) .terminal-button--danger:hover:not(:disabled) {
+    background: rgba(247, 118, 142, 0.08);
+}
+:where(html[data-theme="light"]) .terminal-panel__strip {
+    background: linear-gradient(180deg, color-mix(in srgb, var(--text-primary) 4%, transparent) 0%, color-mix(in srgb, var(--text-primary) 0%, transparent) 100%),
+        var(--term-bg-strip);
+}
+:where(html[data-theme="light"]) .terminal-strip__light {
+    background: color-mix(in srgb, var(--text-primary) 10%, transparent);
+}
+:where(html[data-theme="light"]) .terminal-strip__light--red {
+    background: var(--accent-red);
+}
+:where(html[data-theme="light"]) .terminal-strip__light--yellow {
+    background: var(--accent-amber);
+}
+:where(html[data-theme="light"]) .terminal-strip__light--green {
+    background: var(--accent-green);
+}
+:where(html[data-theme="light"]) .terminal-strip__badge {
+    background: color-mix(in srgb, var(--text-primary) 4%, transparent);
+}
+:where(html[data-theme="light"]) .terminal-strip__badge--accent {
+    background: var(--term-accent-soft);
+}
+:where(html[data-theme="light"]) .terminal-strip__hint kbd {
+    background: color-mix(in srgb, var(--text-primary) 5%, transparent);
+}
+:where(html[data-theme="light"]) .terminal-panel__hint {
+    background: var(--bg-secondary);
+}
+:where(html[data-theme="light"]) .terminal-search__input {
+    background: color-mix(in srgb, var(--text-primary) 4%, transparent);
+}
+:where(html[data-theme="light"]) .terminal-search__input:focus {
+    background: rgba(255, 184, 77, 0.06);
+}
+:where(html[data-theme="light"]) .terminal-search__btn {
+    background: color-mix(in srgb, var(--text-primary) 4%, transparent);
+}
+:where(html[data-theme="light"]) .terminal-search__btn:hover {
+    background: var(--term-accent-soft);
+}
+:where(html[data-theme="light"]) .terminal-drawer__button {
+    background: color-mix(in srgb, var(--text-primary) 3%, transparent);
+}
+:where(html[data-theme="light"]) .terminal-drawer__button:hover {
+    background: rgba(255, 184, 77, 0.06);
+}
+:where(html[data-theme="light"]) .terminal-drawer__button--danger:hover {
+    background: rgba(247, 118, 142, 0.08);
+}
+:where(html[data-theme="light"]) .terminal-drawer__button--danger .terminal-drawer__button-label::after {
+    background: rgba(247, 118, 142, 0.18);
+}
+:where(html[data-theme="light"]) .terminal-drawer__button-cmd code {
+    background: color-mix(in srgb, var(--text-primary) 4%, transparent);
+}
+:where(html[data-theme="light"]) .danger-modal__input {
+    background: color-mix(in srgb, var(--text-primary) 4%, transparent);
+}
