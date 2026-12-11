@@ -62,7 +62,9 @@ async def probe_meshcore_device(
     baud: int = 115200,
     timeout: float = _PROBE_TIMEOUT_SECONDS,
 ) -> bool:
-    """Connect to *port* and verify it responds as a MeshCore device."""
+    """Connect to *port*, verify it responds, and release the probe connection."""
+    mc = None
+    detected = False
     try:
         from meshcore import MeshCore, EventType
 
@@ -74,11 +76,18 @@ async def probe_meshcore_device(
             mc.commands.send_device_query(),
             timeout=timeout,
         )
-        await mc.disconnect()
-        return result.type != EventType.ERROR
+        detected = result.type != EventType.ERROR
     except Exception:
         logger.debug("Port %s is not a MeshCore device", port, exc_info=True)
-        return False
+    finally:
+        if mc is not None:
+            try:
+                # Bound cleanup so an unresponsive companion cannot stall discovery.
+                await asyncio.wait_for(mc.disconnect(), timeout=timeout)
+            except Exception:
+                logger.debug("MeshCore probe cleanup failed on %s", port, exc_info=True)
+                detected = False
+    return detected
 
 
 async def detect_meshcore_port(
