@@ -375,6 +375,17 @@ class WebAuthConfig:
 
 
 @dataclass
+class SurveyConfig:
+    """Opt-in survey controller. Disabled by default; with it off nothing about normal operation changes."""
+
+    enabled: bool = False
+    max_job_s: int = 3600             # hard cap on one job's running time; the radio then returns to normal
+    max_frames: int = 5000            # in-memory ring of recent survey frames
+    allow_payload: bool = False       # when false, a job's store_payload request is ignored (hash and 8 header bytes only)
+    data_dir: str = "data/survey"     # per-job JSONL frame logs
+
+
+@dataclass
 class AppConfig:
     plugin_sources_enabled: bool = False
     plugins: dict = field(default_factory=dict)
@@ -392,6 +403,7 @@ class AppConfig:
     web_auth: WebAuthConfig = field(default_factory=WebAuthConfig)
     location: LocationConfig = field(default_factory=LocationConfig)
     metrics: MetricsConfig = field(default_factory=MetricsConfig)
+    survey: SurveyConfig = field(default_factory=SurveyConfig)
 
 
 def _resolve_radio_frequency(radio: "RadioConfig") -> None:
@@ -485,6 +497,7 @@ def _apply_yaml(cfg: AppConfig, path: Path) -> None:
         "web_auth": cfg.web_auth,
         "location": cfg.location,
         "metrics": cfg.metrics,
+        "survey": cfg.survey,
     }
 
     unknown_keys: list[str] = []

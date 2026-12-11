@@ -80,6 +80,44 @@ class ConcentratorPacket:
     coderate: int
     crc_ok: bool
     timestamp_us: int
+    freq_offset_hz: Optional[int] = None
+
+
+@dataclass
+class RawFrame:
+    """Every field the HAL reports for one received frame, whatever its CRC status.
+
+    ``receive()`` keeps returning only CRC_OK packets for the normal pipeline; the survey
+    controller uses ``receive_raw()`` to see CRC_BAD / NO_CRC frames and the demodulator context.
+    The HAL does not report the preamble length and does not expose raw IQ.
+    """
+
+    status: int
+    freq_hz: int
+    freq_offset_hz: int
+    if_chain: int
+    rf_chain: int
+    modem_id: int
+    bandwidth_code: int
+    spreading_factor: int
+    coderate: int
+    rssi_channel: float
+    rssi_signal: float
+    snr: float
+    snr_min: float
+    snr_max: float
+    count_us: int
+    fine_timestamp_ns: Optional[int]
+    size: int
+    payload: bytes
+
+    @property
+    def status_name(self) -> str:
+        return _STATUS_NAMES.get(self.status, "0x%02X" % self.status)
+
+    @property
+    def bandwidth_khz(self) -> float:
+        return BW_MAP.get(self.bandwidth_code, 0.0)
 
 
 class SX1302Wrapper:
@@ -114,6 +152,8 @@ class SX1302Wrapper:
         self._unknown_status_count = 0
         self._spectral_scan: Optional[SX1302SpectralScan] = None
         self._sx1261_configured = False
+        # Set by the survey controller while the radio is not in normal operation; send() then refuses.
+        self.tx_blocked = False
 
     @serialized_hal
     def load(self) -> None:
@@ -300,10 +340,50 @@ class SX1302Wrapper:
                     coderate=pkt.coderate,
                     crc_ok=(pkt.status == STAT_CRC_OK),
                     timestamp_us=pkt.count_us,
+                    freq_offset_hz=pkt.freq_offset,
                 )
             )
 
         return packets
+
+    @serialized_hal
+    def receive_raw(self) -> list[RawFrame]:
+        """Poll for received frames of every CRC status, with all HAL fields. Non-blocking, never filters."""
+        if not self._started:
+            return []
+        pkt_array = (LgwPktRxS * LGW_PKT_MAX)()
+        count = self._lib.lgw_receive(LGW_PKT_MAX, pkt_array)
+        if count < 0:
+            logger.warning("lgw_receive returned error (%d)", count)
+            return []
+        frames = []
+        for i in range(count):
+            pkt = pkt_array[i]
+            if pkt.size == 0:
+                continue
+            frames.append(
+                RawFrame(
+                    status=pkt.status,
+                    freq_hz=pkt.freq_hz,
+                    freq_offset_hz=pkt.freq_offset,
+                    if_chain=pkt.if_chain,
+                    rf_chain=pkt.rf_chain,
+                    modem_id=pkt.modem_id,
+                    bandwidth_code=pkt.bandwidth,
+                    spreading_factor=pkt.datarate,
+                    coderate=pkt.coderate,
+                    rssi_channel=pkt.rssic,
+                    rssi_signal=pkt.rssis,
+                    snr=pkt.snr,
+                    snr_min=pkt.snr_min,
+                    snr_max=pkt.snr_max,
+                    count_us=pkt.count_us,
+                    fine_timestamp_ns=pkt.ftime if pkt.ftime_received else None,
+                    size=pkt.size,
+                    payload=bytes(pkt.payload[: pkt.size]),
+                )
+            )
+        return frames
 
     @property
     def crc_bad_count(self) -> int:
@@ -385,6 +465,9 @@ class SX1302Wrapper:
 
         Returns LGW_HAL_SUCCESS (0) on success, negative on error.
         """
+        if self.tx_blocked:
+            logger.warning("TX refused: the radio is in a survey mode")
+            return LGW_HAL_ERROR
         if not self._started:
             raise RuntimeError("Concentrator not started, cannot transmit")
 
