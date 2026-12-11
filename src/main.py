@@ -69,6 +69,7 @@ def _add_meshcore_usb_source(coordinator: PipelineCoordinator, config) -> None:
                 serial_port=usb_cfg.serial_port,
                 baud_rate=usb_cfg.baud_rate,
                 auto_detect=usb_cfg.auto_detect,
+                companion_boot_time=usb_cfg.companion_boot_time,
             )
         )
     except ImportError:
