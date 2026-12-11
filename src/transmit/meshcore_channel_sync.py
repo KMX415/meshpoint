@@ -16,7 +16,27 @@ logger = logging.getLogger(__name__)
 MESHCORE_PUBLIC_SLOT_INDEX = 0
 MESHCORE_MAX_DEVICE_SLOTS = 8
 MESHCORE_MAX_USER_CHANNELS = MESHCORE_MAX_DEVICE_SLOTS - 1
+MESHCORE_SECRET_BYTES = 16
 
+
+def meshcore_channel_secret(key_hex: object) -> bytes | None:
+    """Return the 16-byte secret for a saved key, or None if the companion cannot use it."""
+    if not isinstance(key_hex, str):
+        return None
+    try:
+        secret = bytes.fromhex(key_hex)
+    except ValueError:
+        return None
+    return secret if len(secret) == MESHCORE_SECRET_BYTES else None
+
+
+def unusable_channel_slots(channel_keys: dict) -> frozenset[int]:
+    """Device slots whose configured key cannot be programmed."""
+    keys = list(channel_keys.values())[:MESHCORE_MAX_USER_CHANNELS]
+    return frozenset(
+        slot for slot, key in enumerate(keys, start=1)
+        if meshcore_channel_secret(key) is None
+    )
 
 
 class MeshcoreChannelSync:
@@ -111,19 +131,15 @@ class MeshcoreChannelSync:
     ) -> None:
         for user_idx, (name, key_hex) in enumerate(desired):
             slot = user_idx + 1
-            try:
-                secret = bytes.fromhex(key_hex)
-            except ValueError:
+            secret = meshcore_channel_secret(key_hex)
+            if secret is None:
+                # Clear rather than skip so the slot cannot keep an older secret.
                 logger.warning(
-                    "sync_channels: invalid hex key for '%s', skipping",
+                    "sync_channels: '%s' needs a 32-character hex key, clearing slot %d",
                     name,
+                    slot,
                 )
-                continue
-            if len(secret) != 16:
-                logger.warning(
-                    "sync_channels: key for '%s' must be 16 bytes, skipping",
-                    name,
-                )
+                await self._clear_invalid_slot(slot, device_slots)
                 continue
             dev_name, dev_secret = device_slots.get(slot, ("", b""))
             if dev_name == name and dev_secret == secret:
@@ -145,6 +161,21 @@ class MeshcoreChannelSync:
                     slot,
                     name,
                 )
+
+    async def _clear_invalid_slot(
+        self, slot: int, device_slots: dict[int, tuple[str, bytes]]
+    ) -> None:
+        dev = device_slots.get(slot)
+        if dev is not None and not dev[0] and not any(dev[1]):
+            return
+        try:
+            await asyncio.wait_for(
+                self._mc.commands.set_channel(slot, "", b"\x00" * 16),
+                timeout=5.0,
+            )
+            logger.info("sync_channels: cleared slot %d", slot)
+        except Exception:
+            logger.exception("sync_channels: failed to clear slot %d", slot)
 
     async def _clear_extras(
         self,
