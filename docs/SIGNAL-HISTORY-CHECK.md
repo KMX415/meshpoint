@@ -1,5 +1,7 @@
 # Meshpoint signal-history check
 
+**Simpler option:** use the [one-command history check](SIGNAL-SAMPLE-QUICKSTART.md#history-check-including-a-previous-permission-error). It also handles installations where only the Meshpoint service account can read the database, without changing permissions. The original manual instructions below remain for reference.
+
 This optional, one-time check tells us which dates your Meshpoint still has locally and whether they contain comparable signal observations. It helps us use existing history before asking anyone to install a collector or change retention.
 
 **No Meshpoint upgrade, settings change, restart, radio transmission or automatic upload.** The script reads the local database and prints an aggregate report. It needs Python 3.11 or newer; no extra Python packages are required.
