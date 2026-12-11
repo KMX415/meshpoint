@@ -11,6 +11,7 @@ import asyncio
 import binascii
 import logging
 import subprocess
+from copy import deepcopy
 from typing import Optional
 from urllib.parse import urlsplit
 
@@ -27,7 +28,8 @@ from src.api.routes import (
     position_broadcast_routes,
     telemetry_broadcast_routes,
 )
-from src.config import AppConfig, save_section_to_yaml
+from src.config import AppConfig, save_section_to_yaml, save_additional_receive
+from src.radio.additional_receive import AdditionalReceive, preview_receive
 from src.decode.crypto_service import CryptoService
 from src.config_export import build_quick_deploy_export
 from src.models.device_identity import DeviceIdentity
@@ -52,6 +54,49 @@ _channel_hash_resolver = None
 _serial_sources: list = []
 _bridge_status_provider = None
 _meshcore_sources: list = []
+_receive_status_provider = None
+
+
+def set_receive_status_provider(provider):
+    global _receive_status_provider
+    _receive_status_provider = provider
+
+
+def _receive_preview(settings, radio=None):
+    if _config is None:
+        raise HTTPException(503, "Configuration unavailable")
+    if _is_node_platform():
+        raise HTTPException(409, "Additional receive networks require an SX1302 concentrator")
+    try:
+        return preview_receive(radio or _config.radio, settings)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@router.get("/additional-receive")
+async def get_additional_receive(_claims=Depends(require_admin)):
+    preview = _receive_preview(_config.additional_receive if _config else {})
+    active = _receive_status_provider() if _receive_status_provider else None
+    return {**preview, "active": active,
+            "restart_required": bool(active and (active["revision"] != preview["revision"] or active.get("error")))}
+
+
+@router.post("/additional-receive/preview")
+async def preview_additional_receive(req: AdditionalReceive, _claims=Depends(require_admin)):
+    return _receive_preview(req.model_dump())
+
+
+@router.put("/additional-receive")
+async def update_additional_receive(req: AdditionalReceive, _claims=Depends(require_admin)):
+    preview = _receive_preview(req.model_dump())
+    # Save only. The live HAL and main TX configuration are untouched until restart.
+    try:
+        save_additional_receive(req.model_dump())
+    except OSError as exc:
+        raise HTTPException(500, "Could not save receive networks; previous file preserved") from exc
+    _config.additional_receive = req.model_dump()
+    return {**preview, "saved": True, "restart_required": True}
+
 
 
 class DashboardUpdate(BaseModel):
@@ -560,6 +605,12 @@ async def update_radio(
         updates["frequency_mhz"] = req.frequency_mhz
     elif req.region and req.region in REGION_DEFAULTS and "frequency_mhz" not in updates:
         updates["frequency_mhz"] = REGION_DEFAULTS[req.region]["frequency_mhz"]
+
+    if updates and _config.additional_receive.get("mode") == "explicit":
+        proposed = deepcopy(radio)
+        for key, value in updates.items():
+            setattr(proposed, key, value)
+        _receive_preview(_config.additional_receive, proposed)
 
     if updates:
         for key, val in updates.items():
