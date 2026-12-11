@@ -394,3 +394,33 @@
     .nc-trace-dialog { padding: 20px; }
     .nc-trace-fields { grid-template-columns: 1fr; }
 }
+
+/* Node-info uses the active palette, including the optional light theme. */
+.nc-nodeinfo-dialog {
+    background: var(--bg-primary);
+    color: var(--text-primary);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 24px;
+    max-width: 90vw;
+    color-scheme: inherit;
+}
+.nc-nodeinfo-dialog button,
+.nc-nodeinfo-dialog select {
+    background: var(--bg-card);
+    color: var(--text-primary);
+    border: 1px solid var(--border);
+}
+.nc-nodeinfo-dialog button:hover:not(:disabled) {
+    background: var(--bg-secondary);
+    border-color: var(--accent-cyan);
+}
+.nc-nodeinfo-dialog button:focus-visible,
+.nc-nodeinfo-dialog select:focus-visible {
+    outline: 2px solid var(--accent-cyan);
+    outline-offset: 2px;
+}
+.nc-nodeinfo-dialog button:disabled,
+.nc-nodeinfo-dialog select:disabled {
+    opacity: 0.65;
+}

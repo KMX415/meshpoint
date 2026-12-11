@@ -361,7 +361,7 @@ class NodeCards {
         if (this._nodeinfoRunning || !this._nodeinfoEnabled || this._isLocal({node_id: destination})) return;
         this._nodeinfoRunning = true;
         const dialog = document.createElement('dialog');
-        dialog.style.cssText = 'background:#172231;color:#e5e7eb;border:1px solid #64748b;border-radius:8px;padding:24px;max-width:90vw';
+        dialog.className = 'nc-nodeinfo-dialog';
         const status = document.createElement('p');
         status.textContent = 'Request node info from ' + destination + '…';
         const close = document.createElement('button');
