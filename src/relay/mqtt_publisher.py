@@ -12,6 +12,7 @@ JSON mirror for Home Assistant and Node-RED consumers.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import time
@@ -54,8 +55,13 @@ class MqttPublisher:
         config: MqttConfig,
         device_name: str,
         channel_keys: Optional[dict[str, str]] = None,
+        own_node_id: Optional[int] = None,
     ):
         self._config = config
+        self._own_node_id = own_node_id
+        self._broker_is_private = is_private_broker(config.broker)
+        self._blocked_opt_out_count = 0
+        self._last_opt_out_log_monotonic = None
         self._gateway_id = _resolve_gateway_id(config.gateway_id, device_name)
         self._client: Optional[paho_mqtt.Client] = None
         self._connected = False
@@ -109,6 +115,7 @@ class MqttPublisher:
             "connected": self._connected,
             "publish_count": self._publish_count,
             "blocked_destination_count": self._blocked_destination_count,
+            "blocked_opt_out_count": self._blocked_opt_out_count,
             "disconnect_count": self._disconnect_count,
             "last_connect_rc": self._last_connect_rc,
             "last_disconnect_rc": self._last_disconnect_rc,
@@ -265,6 +272,9 @@ class MqttPublisher:
         if not packet.decrypted and packet.encrypted_payload:
             return False
 
+        if not self._sender_allows_mqtt(packet):
+            return False
+
         channel_name = self._resolve_channel_name(packet)
         if channel_name.lower() not in self._allowed_channels:
             logger.debug(
@@ -273,6 +283,34 @@ class MqttPublisher:
             return False
 
         return True
+
+    def _sender_allows_mqtt(self, packet: Packet) -> bool:
+        """Honor the sender's OK-to-MQTT bit like the firmware's MQTT uplink.
+
+        Other nodes' Meshtastic packets need the bit set; a missing bit counts
+        as "no". Our own packets and brokers on a private IP are exempt.
+        """
+        if packet.protocol != Protocol.MESHTASTIC or self._broker_is_private:
+            return True
+        if self._is_own_packet(packet) or packet.ok_to_mqtt is True:
+            return True
+        self._blocked_opt_out_count += 1
+        now = time.monotonic()
+        if self._last_opt_out_log_monotonic is None or now - self._last_opt_out_log_monotonic >= 60:
+            logger.info(
+                "MQTT privacy: skipped packets whose sender did not opt in to MQTT (%d total)",
+                self._blocked_opt_out_count,
+            )
+            self._last_opt_out_log_monotonic = now
+        return False
+
+    def _is_own_packet(self, packet: Packet) -> bool:
+        if self._own_node_id is None or not isinstance(packet.source_id, str):
+            return False
+        try:
+            return int(packet.source_id, 16) == (self._own_node_id & 0xFFFFFFFF)
+        except ValueError:
+            return False
 
     def _resolve_channel_name(self, packet: Packet) -> str:
         if packet.protocol == Protocol.MESHTASTIC and packet.remote_channel_name:
@@ -504,3 +542,18 @@ def _generate_gateway_id(device_name: str) -> str:
     import hashlib
     digest = hashlib.md5(device_name.lower().encode(), usedforsecurity=False).hexdigest()[:8]  # nosec B324
     return f"!{digest}"
+
+
+# Same ranges as the firmware's isPrivateIpAddress(); only literal IPs count.
+_PRIVATE_BROKER_NETWORKS = tuple(ipaddress.ip_network(n) for n in (
+    "192.168.0.0/16", "172.16.0.0/12", "169.254.0.0/16",
+    "10.0.0.0/8", "127.0.0.1/32", "100.64.0.0/10",
+))
+
+
+def is_private_broker(host: Optional[str]) -> bool:
+    try:
+        address = ipaddress.ip_address((host or "").strip())
+    except ValueError:
+        return False
+    return any(address in network for network in _PRIVATE_BROKER_NETWORKS)

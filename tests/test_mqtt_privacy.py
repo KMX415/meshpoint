@@ -32,7 +32,7 @@ def forbid_connections(monkeypatch):
 def packet(**changes):
     return replace(Packet(packet_id="12345678", source_id="11223344",
                           destination_id="ffffffff", protocol=Protocol.MESHTASTIC,
-                          packet_type=PacketType.TEXT, decrypted=True,
+                          packet_type=PacketType.TEXT, decrypted=True, ok_to_mqtt=True,
                           decoded_payload={"text": "synthetic broadcast"}), **changes)
 
 
