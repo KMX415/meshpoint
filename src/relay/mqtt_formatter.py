@@ -104,6 +104,8 @@ class MeshtasticMqttFormatter:
 
         mesh_pkt.decoded.portnum = portnum
         mesh_pkt.decoded.payload = inner_bytes
+        if packet.ok_to_mqtt is True:
+            mesh_pkt.decoded.bitfield = 1  # BITFIELD_OK_TO_MQTT_MASK
 
         envelope = ServiceEnvelope()
         envelope.packet.CopyFrom(mesh_pkt)
