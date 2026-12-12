@@ -51,9 +51,10 @@ class MeshcoreUsbCaptureSource(CaptureSource):
         baud_rate: int = 115200,
         auto_detect: bool = True,
         connection_type: str = "serial",
-        companion_boot_time: float = 2.0,
         tcp_host: str = "127.0.0.1",
         tcp_port: int = 5000,
+        companion_boot_time: float = 2.0,
+        serial_compatibility: str = "automatic",
     ):
         if connection_type not in ("serial", "tcp"):
             raise ValueError("Unknown MeshCore transport")
@@ -67,6 +68,7 @@ class MeshcoreUsbCaptureSource(CaptureSource):
         self._baud_rate = baud_rate
         self._auto_detect = auto_detect
         self._companion_boot_time = companion_boot_time
+        self._serial_compatibility = serial_compatibility
         self._meshcore = None
         self._queue: asyncio.Queue = asyncio.Queue(maxsize=500)
         self._running = False
@@ -223,7 +225,9 @@ class MeshcoreUsbCaptureSource(CaptureSource):
                 from meshcore.tcp_cx import TCPConnection
                 connection = TCPConnection(self._tcp_host, self._tcp_port)
             else:
-                connection = create_serial_connection(port, self._baud_rate)
+                connection = create_serial_connection(
+                    port, self._baud_rate, compatibility=self._serial_compatibility,
+                )
             self._meshcore = MeshCore(
                 connection,
                 default_timeout=_MESHCORE_COMMAND_TIMEOUT_SECONDS,

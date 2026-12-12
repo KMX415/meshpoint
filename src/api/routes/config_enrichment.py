@@ -86,6 +86,7 @@ def enrich_config_payload(
             "baud_rate": mc_usb.baud_rate,
             "auto_detect": mc_usb.auto_detect,
             "companion_boot_time": mc_usb.companion_boot_time,
+            "serial_compatibility": mc_usb.serial_compatibility,
             "connection_type": mc_usb.connection_type,
         },
         "meshcore_usb_in_sources": "meshcore_usb" in sources,

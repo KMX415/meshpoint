@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -41,6 +41,7 @@ class MeshcoreUsbUpdate(BaseModel):
     serial_port: Optional[str] = None
     baud_rate: Optional[int] = Field(None, ge=9600, le=921600)
     auto_detect: Optional[bool] = None
+    serial_compatibility: Literal["automatic", "library_default"] | None = None
     companion_boot_time: Optional[float] = Field(None, ge=2, le=60, allow_inf_nan=False)
     enable_source: Optional[bool] = None
 
@@ -120,25 +121,12 @@ async def update_meshcore_usb(
     mc_usb = _config.capture.meshcore_usb
     usb_updates: dict = {}
     capture_updates: dict = {}
-    restart_needed = False
-
     if req.serial_port is not None:
-        port = req.serial_port.strip() or None
-        mc_usb.serial_port = port
-        usb_updates["serial_port"] = port
-        restart_needed = True
-    if req.baud_rate is not None:
-        mc_usb.baud_rate = req.baud_rate
-        usb_updates["baud_rate"] = req.baud_rate
-        restart_needed = True
-    if req.auto_detect is not None:
-        mc_usb.auto_detect = req.auto_detect
-        usb_updates["auto_detect"] = req.auto_detect
-        restart_needed = True
-    if req.companion_boot_time is not None:
-        mc_usb.companion_boot_time = req.companion_boot_time
-        usb_updates["companion_boot_time"] = req.companion_boot_time
-        restart_needed = True
+        usb_updates["serial_port"] = req.serial_port.strip() or None
+    for key in ("baud_rate", "auto_detect", "companion_boot_time", "serial_compatibility"):
+        value = getattr(req, key)
+        if value is not None:
+            usb_updates[key] = value
 
     sources = list(_config.capture.sources or [])
     if req.enable_source is not None:
@@ -146,13 +134,9 @@ async def update_meshcore_usb(
         if req.enable_source and not has_usb:
             sources.append("meshcore_usb")
             capture_updates["sources"] = sources
-            _config.capture.sources = sources
-            restart_needed = True
         elif not req.enable_source and has_usb:
             sources = [s for s in sources if s != "meshcore_usb"]
             capture_updates["sources"] = sources
-            _config.capture.sources = sources
-            restart_needed = True
 
     if not usb_updates and not capture_updates:
         return {"saved": False, "restart_required": False}
@@ -163,17 +147,18 @@ async def update_meshcore_usb(
         params={"usb": usb_updates, "capture": capture_updates},
     ):
         try:
+            updates = dict(capture_updates)
             if usb_updates:
-                save_section_to_yaml(
-                    "capture",
-                    {"meshcore_usb": {**_meshcore_usb_dict(mc_usb), **usb_updates}},
-                )
-            if capture_updates:
-                save_section_to_yaml("capture", capture_updates)
+                updates["meshcore_usb"] = usb_updates
+            save_section_to_yaml("capture", updates, merge_subsection="meshcore_usb")
         except PermissionError as exc:
             raise HTTPException(403, str(exc)) from exc
 
-    return {"saved": True, "restart_required": restart_needed}
+    for key, value in usb_updates.items():
+        setattr(mc_usb, key, value)
+    if capture_updates:
+        _config.capture.sources = sources
+    return {"saved": True, "restart_required": True}
 
 
 @router.put("/relay")
@@ -354,15 +339,6 @@ async def update_radio_advanced(
             raise HTTPException(403, str(exc)) from exc
 
     return {"saved": True, "restart_required": restart_needed, "updates": updates}
-
-
-def _meshcore_usb_dict(mc_usb) -> dict:
-    return {
-        "serial_port": mc_usb.serial_port,
-        "baud_rate": mc_usb.baud_rate,
-        "auto_detect": mc_usb.auto_detect,
-        "companion_boot_time": mc_usb.companion_boot_time,
-    }
 
 
 def _serial_device_dict(dev) -> dict:

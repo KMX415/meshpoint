@@ -44,12 +44,20 @@ class MeshcoreConfigCard {
                                    placeholder="/dev/ttyACM0" data-mc-usb-port>
                         </label>
                         <label class="cfg-field cfg-field--narrow">
+                            <span class="cfg-field__label">Serial compatibility</span>
+                            <select class="cfg-field__input" data-mc-usb-compatibility>
+                                <option value="automatic">Automatic</option>
+                                <option value="library_default">Library default</option>
+                            </select>
+                            <span class="cfg-field__hint">Automatic releases DTR on CP210x adapters. If your USB companion fails to connect, try Library default, save and restart the service.</span>
+                        </label>
+                        <label class="cfg-field cfg-field--narrow">
                             <span class="cfg-field__label">Baud rate</span>
                             <input class="cfg-field__input" type="number" data-mc-usb-baud>
                         </label>
                         <label class="cfg-field cfg-field--narrow">
                             <span class="cfg-field__label">Companion boot time (seconds)</span>
-                            <input class="cfg-field__input" type="number" min="2" max="60" step="0.1" data-mc-usb-companion-boot-time>
+                            <input class="cfg-field__input" type="number" min="2" max="60" step="any" required data-mc-usb-companion-boot-time>
                             <span class="cfg-field__hint">Time to wait after resetting the USB companion during reconnect recovery. Increase this for devices that boot slowly. Requires a service restart.</span>
                         </label>
                         <div class="cfg-card__actions">
@@ -99,6 +107,11 @@ class MeshcoreConfigCard {
         const enableEl = this._root.querySelector('[data-mc-usb-enable]');
         const autodetectEl = this._root.querySelector('[data-mc-usb-autodetect]');
         const portEl = this._root.querySelector('[data-mc-usb-port]');
+        const modeEl = this._root.querySelector('[data-mc-usb-compatibility]');
+        if (modeEl) {
+            modeEl.value = mcUsb.serial_compatibility === 'library_default' ? 'library_default' : 'automatic';
+            modeEl.disabled = mcUsb.connection_type === 'tcp';
+        }
         const baudEl = this._root.querySelector('[data-mc-usb-baud]');
         const companionBootTimeEl = this._root.querySelector('[data-mc-usb-companion-boot-time]');
         if (enableEl) enableEl.checked = sources.includes('meshcore_usb');
@@ -122,7 +135,9 @@ class MeshcoreConfigCard {
         const status = this._root.querySelector('[data-mc-usb-status]');
         status.dataset.kind = 'pending';
         status.textContent = 'Saving…';
+        const modeEl = this._root.querySelector('[data-mc-usb-compatibility]');
         const result = await this._api.put('/api/config/capture/meshcore-usb', {
+            ...(!modeEl.disabled && { serial_compatibility: modeEl.value }),
             enable_source: this._root.querySelector('[data-mc-usb-enable]').checked,
             auto_detect: this._root.querySelector('[data-mc-usb-autodetect]').checked,
             serial_port: this._root.querySelector('[data-mc-usb-port]').value.trim(),

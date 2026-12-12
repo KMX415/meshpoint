@@ -1,15 +1,17 @@
-"""MeshCore serial transport with boot-control lines released after opening."""
+"""MeshCore serial transport with per-connection boot-line handling."""
 
 import os
 
 
-def create_serial_connection(port: str, baud_rate: int):
-    """Keep DTR from holding a companion's boot button after USB connection.
-
-    Import lazily so installations without the optional MeshCore dependency
-    can still load capture modules. Keep the adjustment local to this transport.
-    """
+def create_serial_connection(port: str, baud_rate: int, *, compatibility: str = "automatic"):
+    """Use the library unchanged only when explicitly requested."""
     from meshcore.serial_cx import SerialConnection
+
+    if compatibility == "library_default":
+        return SerialConnection(port, baud_rate)
+    if compatibility != "automatic":
+        raise ValueError("Invalid MeshCore serial compatibility mode")
+
     from serial.tools import list_ports
 
     # Apply the verified workaround to CP210x USB bridges. Native USB CDC
@@ -27,8 +29,7 @@ def create_serial_connection(port: str, baud_rate: int):
         class MCSerialClientProtocol(SerialConnection.MCSerialClientProtocol):
             def connection_made(self, transport):
                 super().connection_made(transport)
-                # The upstream protocol releases RTS but leaves PySerial's
-                # default asserted DTR. On ESP32 USB bridges that can hold
+                # On some ESP32 USB bridges asserted DTR can hold
                 # BOOT and activate the firmware's startup rescue console.
                 serial_port = getattr(transport, "serial", None)
                 if serial_port is not None:
