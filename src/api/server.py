@@ -515,6 +515,7 @@ def _add_meshcore_usb_source(
                 baud_rate=usb_cfg.baud_rate,
                 auto_detect=usb_cfg.auto_detect,
                 companion_boot_time=usb_cfg.companion_boot_time,
+                serial_compatibility=usb_cfg.serial_compatibility,
                 connection_type=usb_cfg.connection_type,
                 tcp_host=usb_cfg.tcp_host,
                 tcp_port=usb_cfg.tcp_port,

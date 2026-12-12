@@ -269,8 +269,25 @@ capture:
     auto_detect: true          # scans /dev/ttyUSB* and /dev/ttyACM*
     serial_port: null          # pin this when more than one USB radio is attached
     baud_rate: 115200
+    serial_compatibility: automatic  # automatic or library_default
     companion_boot_time: 2.0   # seconds (2-60) to wait after a reset during reconnect recovery
 ```
+
+In **Configuration → MeshCore → USB capture source**, keep **Serial compatibility**
+on **Automatic** unless the companion has trouble connecting. Automatic releases
+DTR on supported CP210x bridges to avoid entering the boot console. **Library
+default** opens the port with the MeshCore library's own settings. Save the USB
+source and restart the service to apply either choice. If the companion enters
+its boot console or fails to connect, return to Automatic and restart.
+
+This option affects serial opens and reconnects only. It does not change port
+discovery, TCP connections or the DTR reset during recovery. To test with one
+known companion, keep its serial port pinned and auto-detection off.
+
+The companion boot time applies only after a serial reset on the second or later
+reconnect attempt. It does not delay initial connections or TCP recovery.
+Restart the service after changing it. Invalid YAML values log a warning and
+leave the previous layer's value in effect (2 seconds by default).
 
 The setup wizard configures sources automatically. To add or remove USB
 radios later, use the dashboard (preferred) or edit `sources` and restart.
