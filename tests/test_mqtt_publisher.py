@@ -33,6 +33,7 @@ class TestGatewayId(unittest.TestCase):
             encrypted_payload=None,
             channel_hash=118,
             remote_channel_name=None,
+            ok_to_mqtt=True,
         )
         default_pub = MqttPublisher(MqttConfig(enabled=True), "meshpoint")
         allowed_pub = MqttPublisher(
@@ -51,6 +52,7 @@ class TestGatewayId(unittest.TestCase):
             encrypted_payload=None,
             channel_hash=0,
             remote_channel_name="LongTurbo",
+            ok_to_mqtt=True,
         )
         pub = MqttPublisher(
             MqttConfig(enabled=True, publish_channels=["LongTurbo"]),
@@ -58,6 +60,53 @@ class TestGatewayId(unittest.TestCase):
         )
         self.assertTrue(pub._passes_safety_gates(packet))
         self.assertEqual(pub._mt_formatter._resolve_channel(packet), "LongTurbo")
+
+
+def _broadcast(source_id: str = "92551c98", ok_to_mqtt=None, protocol=Protocol.MESHTASTIC):
+    return MagicMock(
+        protocol=protocol,
+        source_id=source_id,
+        destination_id="ffffffff",
+        packet_type=PacketType.TELEMETRY,
+        decrypted=True,
+        encrypted_payload=None,
+        channel_hash=8,
+        remote_channel_name=None,
+        ok_to_mqtt=ok_to_mqtt,
+    )
+
+
+class TestOkToMqtt(unittest.TestCase):
+    def test_sender_opted_in_is_published(self) -> None:
+        pub = MqttPublisher(MqttConfig(enabled=True), "meshpoint")
+        self.assertTrue(pub._passes_safety_gates(_broadcast(ok_to_mqtt=True)))
+
+    def test_sender_opted_out_is_blocked_and_counted(self) -> None:
+        pub = MqttPublisher(MqttConfig(enabled=True), "meshpoint")
+        self.assertFalse(pub._passes_safety_gates(_broadcast(ok_to_mqtt=False)))
+        self.assertEqual(pub.get_runtime_status()["blocked_opt_out_count"], 1)
+
+    def test_missing_bitfield_counts_as_opt_out(self) -> None:
+        pub = MqttPublisher(MqttConfig(enabled=True), "meshpoint")
+        self.assertFalse(pub._passes_safety_gates(_broadcast(ok_to_mqtt=None)))
+
+    def test_own_packets_are_exempt(self) -> None:
+        pub = MqttPublisher(MqttConfig(enabled=True), "meshpoint", own_node_id=0x40B0AD8E)
+        self.assertTrue(pub._passes_safety_gates(_broadcast("40b0ad8e", ok_to_mqtt=None)))
+
+    def test_private_broker_ip_is_exempt(self) -> None:
+        pub = MqttPublisher(MqttConfig(enabled=True, broker="192.168.1.10"), "meshpoint")
+        self.assertTrue(pub._passes_safety_gates(_broadcast(ok_to_mqtt=False)))
+
+    def test_private_hostname_is_not_exempt(self) -> None:
+        pub = MqttPublisher(MqttConfig(enabled=True, broker="mqtt.local"), "meshpoint")
+        self.assertFalse(pub._passes_safety_gates(_broadcast(ok_to_mqtt=False)))
+
+    def test_meshcore_is_not_gated(self) -> None:
+        pub = MqttPublisher(MqttConfig(enabled=True, publish_channels=["MeshCore"]), "meshpoint")
+        packet = _broadcast(ok_to_mqtt=None, protocol=Protocol.MESHCORE)
+        packet.destination_id = "ffff"
+        self.assertTrue(pub._sender_allows_mqtt(packet))
 
 
 class TestHomeAssistantState(unittest.TestCase):

@@ -564,6 +564,7 @@ class PipelineCoordinator:
                 device_name,
                 channel_keys={name: value for name, value in self._config.meshtastic.channel_keys.items()
                               if self._crypto.get_channel_key(name) is not None} or None,
+                own_node_id=self._config.transmit.node_id,
             )
             if self._mqtt.connect():
                 logger.info(

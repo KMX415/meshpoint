@@ -113,6 +113,14 @@ local message history.
 Blocked destinations are counted in runtime MQTT status and reported through a
 rate-limited INFO log that does not include message text or node IDs.
 
+Meshtastic packets from other nodes are published only if the sender set
+**OK to MQTT** (`Data.bitfield`), matching the firmware's uplink rule. A missing
+bit counts as not allowed. The Meshpoint's own packets (`transmit.node_id`) and
+brokers on a private IP address (192.168.0.0/16, 172.16.0.0/12, 10.0.0.0/8,
+169.254.0.0/16, 100.64.0.0/10, 127.0.0.1) are exempt; a hostname never counts as
+private. Skipped packets are counted as `blocked_opt_out_count` in runtime MQTT
+status. Published packets carry the bit in `Data.bitfield`.
+
 This two-gate approach is informed by active community discussion around
 MQTT privacy in the Meshtastic firmware:
 [firmware#5507 (explicit opt-in)](https://github.com/meshtastic/firmware/issues/5507),

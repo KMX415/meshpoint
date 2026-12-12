@@ -74,6 +74,9 @@ class Packet:
     # by the legacy USB-companion relay path that calls
     # `interface.sendData(payload, portNum=…)`.
     raw_app_payload: Optional[bytes] = None
+    # Sender's "OK to MQTT" choice from Data.bitfield. None means unknown:
+    # not decrypted, or sent by firmware that predates the bitfield.
+    ok_to_mqtt: Optional[bool] = None
     # The full original radio frame as captured (16-byte Meshtastic
     # header + encrypted body). Used by the native relay path to
     # re-emit the packet verbatim through the onboard SX1302 with
