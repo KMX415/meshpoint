@@ -97,6 +97,8 @@ class Packet:
     # Sender's "OK to MQTT" choice from Data.bitfield. None means unknown:
     # not decrypted, or sent by firmware that predates the bitfield.
     ok_to_mqtt: Optional[bool] = None
+    # A readable PSK frame with an unresolved channel is for local display only.
+    channel_unverified: bool = False
 
     @property
     def hop_count(self) -> int:

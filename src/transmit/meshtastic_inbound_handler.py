@@ -18,13 +18,7 @@ class MeshtasticInboundHandler:
         self._our_node_hex = f"{our_node_id:08x}"
 
     async def handle(self, packet: Packet) -> None:
-        if packet.protocol != Protocol.MESHTASTIC or not packet.decrypted:
-            return
-        if packet.source_id.lower() == self._our_node_hex:
-            return
-
-        dest = (packet.destination_id or "").lower()
-        if dest != self._our_node_hex:
+        if not should_handle_inbound(packet, self._our_node_hex):
             return
 
         if packet.packet_type == PacketType.NODEINFO:
@@ -98,7 +92,7 @@ class MeshtasticInboundHandler:
 
 def should_handle_inbound(packet: Packet, our_node_hex: str) -> bool:
     """True when the packet is a decrypted Meshtastic frame to our node."""
-    if packet.protocol != Protocol.MESHTASTIC or not packet.decrypted:
+    if packet.protocol != Protocol.MESHTASTIC or not packet.decrypted or packet.channel_unverified:
         return False
     if packet.source_id.lower() == our_node_hex:
         return False

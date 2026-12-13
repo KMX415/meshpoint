@@ -28,6 +28,7 @@ class CryptoService:
     """AES-CTR encryption/decryption for Meshtastic and Meshcore packets."""
 
     def __init__(self, default_key_b64: str = MESHTASTIC_DEFAULT_KEY_B64):
+        self.primary_channel_name = "LongFast"
         self._keys: dict[str, bytes | None] = {}
         self._meshcore_keys: dict[str, bytes] = {}
         self._private_key: bytes | None = None
@@ -187,6 +188,11 @@ class CryptoService:
             and dest_id != 0xFFFFFFFF
             and payload_len > PKC_OVERHEAD
         )
+
+    def meshtastic_rx_slots(self) -> list[tuple[str, bytes | None]]:
+        """Preserve disabled slots without trying MeshCore secrets as Meshtastic keys."""
+        primary = (self.primary_channel_name or "LongFast").strip() or "LongFast"
+        return [(primary, self._default_key), *self._keys.items()]
 
     def get_all_keys(self) -> list[bytes | None]:
         """Ordered key slots for RX. None reserves an unavailable channel index."""

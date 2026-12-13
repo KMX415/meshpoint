@@ -252,7 +252,7 @@ class MqttPublisher:
         return True
 
     def _passes_safety_gates(self, packet: Packet) -> bool:
-        if not self._config.enabled:
+        if packet.channel_unverified or not self._config.enabled:
             return False
         if not is_broadcast(packet):
             self._blocked_destination_count += 1
