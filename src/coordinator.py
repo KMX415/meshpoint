@@ -81,6 +81,7 @@ class PipelineCoordinator:
 
         self._db = DatabaseManager(config.storage.database_path)
         self._crypto = CryptoService(config.meshtastic.default_key_b64)
+        self._crypto.primary_channel_name = config.meshtastic.primary_channel_name
         self._router = PacketRouter(self._crypto)
         self._capture = CaptureCoordinator()
         relay_cfg = config.relay

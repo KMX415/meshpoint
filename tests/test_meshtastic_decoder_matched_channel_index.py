@@ -32,8 +32,8 @@ class _FakeCrypto:
     def __init__(self, keys: list[bytes]) -> None:
         self._keys = keys
 
-    def get_all_keys(self) -> list[bytes]:
-        return list(self._keys)
+    def meshtastic_rx_slots(self):
+        return [("test", key) for key in self._keys]
 
     def decrypt_meshtastic(self, encrypted_payload, packet_id, source_id, key=None):
         return b"DECRYPTED:" + key
@@ -43,7 +43,7 @@ class TestMatchedChannelIndex(unittest.TestCase):
     def _decoder_with_payload_matcher(self, crypto, valid_marker: bytes):
         decoder = MeshtasticDecoder(crypto)
 
-        def fake_decode_payload(self, decrypted):
+        def fake_decode_payload(self, decrypted, *, strict=False):
             if decrypted == valid_marker:
                 return ({"text": "hi"}, PacketType.TEXT, None, 0)
             return (None, PacketType.UNKNOWN, None, 0)
