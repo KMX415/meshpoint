@@ -8,7 +8,6 @@ flag restart_required in the response.
 from __future__ import annotations
 
 import asyncio
-import binascii
 import logging
 import subprocess
 from typing import Optional
@@ -39,7 +38,7 @@ from src.radio.presets import (
     preset_from_params,
 )
 from src.transmit.duty_cycle import resolve_max_duty_percent
-from src.transmit.meshcore_channel_sync import meshcore_channel_secret
+from src.meshcore_keys import companion_secret, meshcore_channel_secret
 
 logger = logging.getLogger(__name__)
 
@@ -228,13 +227,15 @@ async def get_config(claims: SessionClaims = Depends(require_auth)):
                 pass
     if not mc_status["connected"] and not tx.enabled:
         mc_status["status_note"] = "transmit_disabled"
+    mc_tx = getattr(_tx_service, "_meshcore_tx", None)
     mc_status["channel_keys"] = [
         {
             "name": name,
             "key_hex": _meshcore_key_hex_for_response(key),
-            "key_unavailable": meshcore_channel_secret(key) is None,
+            "key_unavailable": companion_secret(name, key) is None,
+            "slot_unverified": bool(mc_status["connected"] and not mc_tx.channel_available(slot)),
         }
-        for name, key in (_config.meshcore.channel_keys.items() if _config else [])
+        for slot, (name, key) in enumerate(_config.meshcore.channel_keys.items(), 1)
     ]
     mc_status['tx_enabled'] = _config.meshcore.tx_enabled
 
@@ -646,13 +647,6 @@ async def update_channels(
     }
 
 
-MESHCORE_CHANNEL_KEY_BYTES = 16
-# 16 zero bytes => 32 hex digits (each byte is "00", not 32 copies of "00").
-MESHCORE_ZERO_KEY_HEX = "00" * MESHCORE_CHANNEL_KEY_BYTES
-# Erroneous value written by v0.7.5 RC before the fix (64 hex digits = 32 bytes).
-MESHCORE_LEGACY_ZERO_KEY_HEX = "0" * (MESHCORE_CHANNEL_KEY_BYTES * 4)
-
-
 class McChannelEntry(BaseModel):
     name: str
     key_hex: str = ""
@@ -663,39 +657,20 @@ class McChannelsUpdate(BaseModel):
 
 
 def _meshcore_key_hex_for_response(key_hex: object) -> str:
-    """Coerce known-bad stored keys for GET /api/config (non-fatal)."""
-    # Unquoted all-digit YAML keys load as int; show the digits so they can be re-saved.
-    text = "" if key_hex is None else str(key_hex)
-    raw = text.strip().lower()
-    if not raw or raw == MESHCORE_LEGACY_ZERO_KEY_HEX:
-        return MESHCORE_ZERO_KEY_HEX
-    if len(raw) == MESHCORE_CHANNEL_KEY_BYTES * 4 and set(raw) <= {"0"}:
-        return MESHCORE_ZERO_KEY_HEX
-    return text.strip()
+    """Show canonical keys or the original invalid input for explicit repair."""
+    secret = meshcore_channel_secret(key_hex)
+    if secret is not None:
+        return secret.hex()
+    # Never let a null/blank malformed YAML value turn into the valid empty key.
+    text = str(key_hex).strip() if key_hex is not None else ""
+    return text or "invalid"
 
 
 def _normalize_meshcore_key_hex(key_hex: str, *, channel_name: str) -> str:
-    """Return canonical lowercase hex for a 16-byte MeshCore channel key."""
-    raw_hex = (key_hex or "").strip().lower()
-    if not raw_hex:
-        return MESHCORE_ZERO_KEY_HEX
-    if raw_hex == MESHCORE_LEGACY_ZERO_KEY_HEX:
-        return MESHCORE_ZERO_KEY_HEX
-    try:
-        raw = binascii.unhexlify(raw_hex)
-    except (ValueError, binascii.Error):
-        raise HTTPException(400, f"Invalid hex key for channel '{channel_name}'")
-    if len(raw) == MESHCORE_CHANNEL_KEY_BYTES * 2 and raw == b"\x00" * (
-        MESHCORE_CHANNEL_KEY_BYTES * 2
-    ):
-        return MESHCORE_ZERO_KEY_HEX
-    if len(raw) != MESHCORE_CHANNEL_KEY_BYTES:
-        raise HTTPException(
-            400,
-            f"MeshCore key for '{channel_name}' must be {MESHCORE_CHANNEL_KEY_BYTES} bytes "
-            f"({MESHCORE_CHANNEL_KEY_BYTES * 2} hex characters)",
-        )
-    return binascii.hexlify(raw).decode()
+    secret = meshcore_channel_secret(key_hex)
+    if secret is None or companion_secret(channel_name, key_hex) is None:
+        raise HTTPException(400, f"Invalid MeshCore key for channel '{channel_name}'")
+    return secret.hex()
 
 
 def _normalize_meshcore_channel_entry(name: str, key_hex: str) -> tuple[str, str] | None:

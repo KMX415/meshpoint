@@ -17,10 +17,20 @@ from tests.auth_test_helpers import override_as_admin
 VALID_MC_HEX = "22" * 16
 # Unquoted in YAML, an all-digit hex key loads as an int, not a str.
 ALL_DIGIT_HEX = "1" * 32
-BAD_VALUES = ["zzzz-not-hex", "abc", 1234, None]
+BAD_VALUES = ["zzzz-not-hex", "abc", 1234, None, "aa", "ff" * 32, "00 " * 16, "   "]
 
 
 class TestMeshcoreChannelKeyLoading(unittest.TestCase):
+    def test_compatible_keys_load_and_display_canonically(self):
+        from src.api.routes.config_routes import _meshcore_key_hex_for_response
+        crypto = CryptoService()
+        for key in ("", "0" * 32, "0" * 64):
+            crypto.add_meshcore_channel_key("Zero", key)
+            self.assertEqual(crypto._meshcore_keys["Zero"], bytes(16))
+            self.assertEqual(_meshcore_key_hex_for_response(key), "0" * 32)
+        for bad in (None, "   ", 0):
+            self.assertNotIn(_meshcore_key_hex_for_response(bad), ("", "0" * 32))
+
     def test_bad_meshcore_key_is_skipped_with_warning(self):
         for bad in BAD_VALUES:
             with self.subTest(bad=bad):
