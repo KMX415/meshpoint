@@ -378,31 +378,25 @@ class HomeAssistantDiscovery:
     def __init__(self, client: paho_mqtt.Client, gateway_id: str):
         self._client = client
         self._gateway_id = gateway_id
-        self._announced_nodes: set[str] = set()
+        self._announced_sensors: set[tuple[str, str]] = set()
 
     def announce_node(self, packet: Packet) -> None:
         if not packet.decoded_payload:
             return
 
         node_id = packet.source_id
-        if node_id in self._announced_nodes:
-            return
-
-        payload = packet.decoded_payload
-        sensors = []
-
-        if payload.get("battery_level") is not None:
-            sensors.append(self._battery_config(node_id))
-        if payload.get("temperature") is not None:
-            sensors.append(self._temperature_config(node_id))
-        if payload.get("latitude") is not None:
-            sensors.append(self._gps_tracker_config(node_id))
-
-        for topic, config_payload in sensors:
-            self._client.publish(topic, config_payload, qos=1, retain=True)
-
-        if sensors:
-            self._announced_nodes.add(node_id)
+        for field, build_config in (
+            ("battery_level", self._battery_config),
+            ("temperature", self._temperature_config),
+            ("latitude", self._gps_tracker_config),
+        ):
+            sensor = (node_id, field)
+            if packet.decoded_payload.get(field) is None or sensor in self._announced_sensors:
+                continue
+            topic, config_payload = build_config(node_id)
+            result = self._client.publish(topic, config_payload, qos=1, retain=True)
+            if result.rc == 0:
+                self._announced_sensors.add(sensor)
 
     def publish_state(self, packet: Packet) -> None:
         """Publish retained state for Home Assistant discovery topics."""
@@ -491,7 +485,7 @@ class HomeAssistantDiscovery:
             "device": self._device_block(node_id),
             "state_topic": f"meshpoint/{node_id}/telemetry",
             "value_template": "{{ value_json.temperature }}",
-            "unit_of_measurement": "Â°C",
+            "unit_of_measurement": "\u00b0C",
             "device_class": "temperature",
         }
         return topic, json.dumps(config)
