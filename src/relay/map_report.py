@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from src.models.meshtastic_hardware import HW_MODEL_PORTDUINO
 from src.relay.mqtt_formatter import MqttMessage, _build_topic_prefix
 
 MAP_REPORT_PORTNUM = 73
@@ -36,7 +37,7 @@ class MapReportData:
     num_online_local_nodes: int = 0
     position_precision: int = DEFAULT_POSITION_PRECISION
     role: int = 0
-    hw_model: int = 37
+    hw_model: int = HW_MODEL_PORTDUINO
 
 
 def build_map_report_message(

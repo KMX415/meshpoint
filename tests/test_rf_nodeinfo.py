@@ -39,6 +39,24 @@ def decode_send(svc):
     return frame, packet
 
 
+@pytest.mark.asyncio
+async def test_gateway_broadcast_default_and_explicit_override(svc):
+    from src.transmit.nodeinfo_broadcaster import NodeInfoBroadcaster
+
+    broadcaster = NodeInfoBroadcaster(svc, "Test gateway", "TEST")
+    assert (await broadcaster.broadcast_now()).success
+    _, packet = decode_send(svc)
+    assert int(packet.decoded_payload["hw_model"]) == mesh_pb2.HardwareModel.PORTDUINO
+
+    assert (await svc.send_nodeinfo("Test gateway", "TEST")).success
+    _, packet = decode_send(svc)
+    assert int(packet.decoded_payload["hw_model"]) == mesh_pb2.HardwareModel.PORTDUINO
+
+    assert (await svc.send_nodeinfo("Test gateway", "TEST", hw_model=255)).success
+    _, packet = decode_send(svc)
+    assert int(packet.decoded_payload["hw_model"]) == mesh_pb2.HardwareModel.PRIVATE_HW
+
+
 def response(svc, request_id, channel=0, **kwargs):
     packet = Packet(
         packet_id="00112233",
@@ -83,6 +101,7 @@ async def test_wire_request_and_correlated_response(svc, channel):
     )
     user = mesh_pb2.User.FromString(inner.payload)
     assert inner.portnum == 4 and inner.want_response and user.id == "!12345678"
+    assert user.hw_model == mesh_pb2.HardwareModel.PORTDUINO
     if channel:
         assert not MeshtasticDecoder(CryptoService()).decode(frame).decrypted
     reply = response(svc, result.packet_id, channel)
@@ -226,6 +245,7 @@ async def test_private_reply_uses_matched_key_not_hash_lookup(svc):
     assert reply.destination_id == "abcdef01"
     assert reply.decoded_payload["request_id"] == int(packet.packet_id, 16)
     assert reply.decoded_payload["want_response"] is False
+    assert int(reply.decoded_payload["hw_model"]) == mesh_pb2.HardwareModel.PORTDUINO
     assert reply.channel_hash == 8
     assert not MeshtasticDecoder(CryptoService()).decode(frame).decrypted
     svc._send_native.reset_mock()
