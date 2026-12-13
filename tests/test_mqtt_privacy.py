@@ -21,6 +21,7 @@ from src.models.packet import Packet, PacketType, Protocol
 from src.relay import mqtt_publisher as module
 from src.relay.mqtt_privacy import prepare_packet
 from src.relay.mqtt_publisher import HomeAssistantDiscovery, MqttPublisher
+from src.transmit.meshtastic_builder import MeshtasticPacketBuilder
 
 
 @pytest.fixture(autouse=True)
@@ -286,3 +287,49 @@ def test_invalid_receiver_bitfield_cannot_grant_consent(path, invalid):
     pub, client, _ = publisher()
     assert not pub.publish(received)
     client.publish.assert_not_called()
+
+
+# Adapted from valolen's AXON test_all_native_builders_emit_standard_bitfield
+# https://github.com/valolen/meshpoint/blob/71ecee0569851a49223376052922c50ce881db7d/tests/test_ok_to_mqtt.py
+@pytest.mark.parametrize("consent", [False, True])
+@pytest.mark.parametrize("method,kwargs,port,want_response,request_id", [
+    ("build_text_message", {"text": "hello", "dest": 0xFFFFFFFF}, 1, False, 0),
+    ("build_nodeinfo", {"long_name": "Test", "short_name": "T"}, 4, False, 0),
+    ("build_position", {"latitude": 40, "longitude": -74}, 3, False, 0),
+    ("build_telemetry", {}, 67, False, 0),
+    ("build_text_message", {"text": "hello", "dest": 0x87654321}, 1, False, 0),
+    ("build_telemetry_reply", {"dest": 0x87654321, "request_id": 5}, 67, False, 5),
+    ("build_routing_ack", {"dest": 0x87654321, "request_id": 5}, 5, False, 5),
+    ("build_traceroute_request", {"dest": 0x87654321}, 70, True, 0),
+    ("build_traceroute_reply", {"dest": 0x87654321, "route_nodes": [], "request_id": 5}, 70, False, 5),
+    ("build_nodeinfo_exchange", {"dest": 0x87654321, "long_name": "Test", "short_name": "T"}, 4, True, 0),
+])
+def test_axon_consent_never_overrides_broadcast_gate(method, kwargs, port, want_response, request_id, consent):
+    crypto = CryptoService()
+    builder = MeshtasticPacketBuilder(crypto)
+    src, pid = 0x12345678, 42
+    frame = getattr(builder, method)(source_id=src, packet_id=pid, channel_key=MESHTASTIC_DEFAULT_PSK,
+                                     channel_hash=8, **kwargs)
+    assert frame is not None
+    data = Data.FromString(crypto.decrypt_meshtastic(frame[16:], pid, src, key=MESHTASTIC_DEFAULT_PSK))
+    assert (data.portnum, data.want_response, data.request_id) == (port, want_response, request_id)
+
+    # Model AXON's outgoing Data bits on the wire without changing local TX defaults.
+    data.bitfield = int(consent) | (int(want_response) << 1)
+    wire = frame[:16] + crypto.encrypt_meshtastic(data.SerializeToString(), pid, src, MESHTASTIC_DEFAULT_PSK)
+    received = PacketRouter(crypto).decode(wire, protocol_hint=Protocol.MESHTASTIC)
+    assert received.decrypted and received.ok_to_mqtt is consent
+
+    pub, client, _ = publisher(broker="192.168.1.10")
+    broadcast = kwargs.get("dest", 0xFFFFFFFF) == 0xFFFFFFFF
+    assert pub.publish(received) is (broadcast and consent)
+    if not broadcast or not consent:
+        client.publish.assert_not_called()
+        counter = "blocked_opt_out_count" if broadcast else "blocked_destination_count"
+        assert pub.get_runtime_status()[counter] == 1
+        return
+
+    blob, = [c.args[1] for c in client.publish.call_args_list if "/2/e/" in c.args[0]]
+    outgoing = ServiceEnvelope.FromString(blob).packet.decoded
+    assert outgoing.portnum == port
+    assert outgoing.HasField("bitfield") and outgoing.bitfield == 1
