@@ -40,6 +40,8 @@ capture:
     serial_port: null
     baud_rate: 115200
     auto_detect: true
+    companion_boot_time: 2.0
+    serial_compatibility: automatic
   meshtasticd:
     host: "127.0.0.1"
     port: 4403
@@ -56,6 +58,8 @@ dashboard:
   host: "0.0.0.0"
   port: 8080
   static_dir: "frontend"
+  # Leave unset to preserve existing browser preferences until an admin saves units.
+  # display_units: {temperature: celsius, distance: metric}
 
 device:
   device_name: "Meshpoint"

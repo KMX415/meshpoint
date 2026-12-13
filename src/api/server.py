@@ -78,7 +78,7 @@ from src.api.update.rollback_state import resolve_rollback_state_path
 from src.api.upstream_client import UpstreamClient
 from src.api.websocket_manager import WebSocketManager
 from src.config import AppConfig, load_config, validate_activation
-from src.coordinator import PipelineCoordinator
+from src.coordinator import PipelineCoordinator, resolve_mesh_node_id
 from src.system_metrics import cpu_sampler
 from src.log_format import print_banner, print_packet, setup_logging
 from src.models.device_identity import DeviceIdentity, _stable_device_id
@@ -196,6 +196,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         await pipeline.start()
         await plugin_runtime.start(pipeline, ws_manager)
 
+        import asyncio
         message_repo = MessageRepository(pipeline.database)
         tx_service = _build_tx_service(config, pipeline)
         mc_source = _find_meshcore_source(pipeline)
@@ -203,11 +204,17 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         if tx_service and hasattr(tx_service, '_meshcore_tx'):
             meshcore_tx_ref = tx_service._meshcore_tx
             if meshcore_tx_ref and meshcore_tx_ref.connected:
-                import asyncio
                 asyncio.get_running_loop().create_task(
                     _send_meshcore_advert(meshcore_tx_ref, mc_source)
                 )
         if meshcore_tx_ref and mc_source:
+            # Capture may already have connected before the callback was registered.
+            # Leave unrelated companion slots alone during initial verification.
+            if meshcore_tx_ref.connected and config.meshcore.channel_keys:
+                asyncio.create_task(
+                    meshcore_tx_ref.sync_channels(config.meshcore.channel_keys, clear_extras=False),
+                    name="meshcore-initial-channel-sync",
+                )
             from src.transmit.meshcore_repeats import MeshcoreHeardRepeats
 
             feedback = MeshcoreHeardRepeats(message_repo, ws_manager.broadcast)
@@ -220,7 +227,6 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         _setup_inbound_responder(pipeline, tx_service, config)
         setup_meshcore_contact_enrichment(pipeline, meshcore_tx_ref)
         if meshcore_tx_ref and meshcore_tx_ref.connected:
-            import asyncio
             loop = asyncio.get_running_loop()
             loop.create_task(
                 sync_meshcore_contacts_to_nodes(pipeline, meshcore_tx_ref)
@@ -255,7 +261,6 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         _wire_native_relay(pipeline, tx_service)
 
         global _noise_floor_emitter_task
-        import asyncio
         _noise_floor_emitter_task = asyncio.get_running_loop().create_task(
             _noise_floor_emitter_loop(noise_floor_tracker, ws_manager)
         )
@@ -515,6 +520,8 @@ def _add_meshcore_usb_source(
                 serial_port=usb_cfg.serial_port,
                 baud_rate=usb_cfg.baud_rate,
                 auto_detect=usb_cfg.auto_detect,
+                companion_boot_time=usb_cfg.companion_boot_time,
+                serial_compatibility=usb_cfg.serial_compatibility,
                 connection_type=usb_cfg.connection_type,
                 tcp_host=usb_cfg.tcp_host,
                 tcp_port=usb_cfg.tcp_port,
@@ -550,19 +557,6 @@ def _add_meshtasticd_source(
         )
 
 
-def _resolve_mesh_node_id(config: AppConfig) -> int | None:
-    configured = config.transmit.node_id
-    if configured is not None:
-        return configured
-    device_id = (config.device.device_id or "").strip()
-    if not device_id:
-        return None
-    try:
-        return TxService._derive_node_id(device_id)
-    except RuntimeError:
-        return None
-
-
 def _bootstrap_pki(config: AppConfig, coord: PipelineCoordinator) -> None:
     """Load PKI keypair and wire decoder identity (gateway platform only)."""
     if _is_node_platform(config):
@@ -577,8 +571,9 @@ def _bootstrap_pki(config: AppConfig, coord: PipelineCoordinator) -> None:
         return
 
     coord._crypto.set_node_db_path(config.storage.database_path)
-    our_node_id = _resolve_mesh_node_id(config)
+    our_node_id = resolve_mesh_node_id(config)
     if our_node_id is not None:
+        coord.set_gateway_node_id(our_node_id)
         coord._router.meshtastic_decoder.configure_identity(our_node_id)
         logger.info(
             "Meshtastic PKI identity configured: 0x%08x", our_node_id
@@ -693,6 +688,7 @@ def _setup_inbound_responder(
     our_node_id = tx_service.source_node_id
     our_node_hex = f"{our_node_id:08x}"
     coord._router.meshtastic_decoder.configure_identity(our_node_id)
+    coord.set_gateway_node_id(our_node_id)
     coord.relay_manager.set_local_node_id(our_node_hex)
     device_fn, local_fn = _telemetry_metrics_providers(
         tx_service,
@@ -1523,7 +1519,7 @@ def _init_routes(
     )
     packets.init_routes(coord.packet_repo)
     analytics.init_routes(signal_analyzer, traffic_monitor, coord.packet_repo)
-    device.init_routes(identity, ws_manager, coord.relay_manager)
+    device.init_routes(identity, ws_manager, coord.relay_manager, coord.local_meshtastic_id)
     telemetry.init_routes(coord.telemetry_repo)
     stats_routes.init_routes(
         stats_reporter=coord.stats_reporter,

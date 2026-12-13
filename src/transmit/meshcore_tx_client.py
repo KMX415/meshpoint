@@ -83,6 +83,9 @@ class MeshCoreTxClient:
         self.tx_enabled_provider = lambda: True
         self.repeat_tracker = None
         self._last_channel_timestamp = 0
+        self._verified_channels: frozenset[int] = frozenset()
+        self._verified_companion = None
+        self._channel_revision = 0
 
     @property
     def _mc(self):
@@ -166,6 +169,8 @@ class MeshCoreTxClient:
                 await self._pause_auto_fetch()
                 try:
                     result = await asyncio.wait_for(factory(), timeout=10.0)
+                    if isinstance(result, SendResult):
+                        return result
                 finally:
                     await self._resume_auto_fetch()
         except asyncio.TimeoutError:
@@ -284,16 +289,38 @@ class MeshCoreTxClient:
             self._owned_connected = False
             return False
 
+    def channel_available(self, channel: int) -> bool:
+        """Only the public slot is independent of companion verification."""
+        return channel == 0 or (
+            self.connected and self._verified_companion is self._mc
+            and channel in self._verified_channels
+        )
+
     async def send_channel_message(
         self, channel: int, text: str
     ) -> SendResult:
         """Send a broadcast message on a MeshCore channel."""
         if not self.tx_enabled_provider():
             return SendResult(success=False, error='MeshCore TX disabled')
+        revision = self._channel_revision
+
+        def available() -> bool:
+            return self.channel_available(channel) and (
+                channel == 0 or revision == self._channel_revision
+            )
+
+        unavailable = SendResult(
+            success=False, error=f"Channel {channel} unavailable: verify its key and reconnect",
+        )
+        if not available():
+            return unavailable
         pending = None
 
         async def send():
             nonlocal pending
+            # Recheck under the command lock, including after repeat tracking awaits.
+            if not available():
+                return unavailable
             if self.repeat_tracker is None:
                 return await self._mc.commands.send_chan_msg(channel, text)
             # Distinct on-air timestamps prevent identical rapid sends colliding.
@@ -309,6 +336,8 @@ class MeshCoreTxClient:
                     pending = self.repeat_tracker.begin(info.payload, sender, text, timestamp)
             except Exception:
                 logger.warning("Repeat tracking unavailable for this send")
+            if not available():
+                return unavailable
             return await self._mc.commands.send_chan_msg(channel, text, timestamp=timestamp)
 
         result = await self._run_tx_command(
@@ -559,8 +588,17 @@ class MeshCoreTxClient:
         except Exception:
             logger.debug("Could not store MeshCore DEVICE_INFO cache", exc_info=True)
 
-    async def sync_channels(self, channel_keys: dict, *, verify: bool = False) -> None:
+    async def sync_channels(
+        self, channel_keys: dict, *, verify: bool = False, clear_extras: bool = True,
+    ) -> None:
         """Sync configured channels to the companion device."""
+        # Invalidate before waiting for the lock. A superseded sync must never
+        # authorize a queued send against an older channel layout.
+        self._channel_revision += 1
+        revision = self._channel_revision
+        self._verified_channels = frozenset()
+        self._verified_companion = None
+        channel_keys = dict(channel_keys)
         if not self.connected:
             if verify:
                 raise RuntimeError('MeshCore disconnected')
@@ -573,16 +611,18 @@ class MeshCoreTxClient:
                 return
             await self._pause_auto_fetch()
             try:
-                sync = MeshcoreChannelSync(
-                    self._mc,
-                    post_command=None,
+                companion = self._mc
+                verified = await MeshcoreChannelSync(companion).sync(
+                    channel_keys, verify=verify, clear_extras=clear_extras,
                 )
-                await sync.sync(channel_keys)
-                if verify:
-                    await sync.verify(channel_keys)
             finally:
                 await self._resume_auto_fetch()
             await self._run_post_command()
+            if revision == self._channel_revision and self.connected and self._mc is companion:
+                self._verified_companion = companion
+                self._verified_channels = verified
+            elif verify:
+                raise RuntimeError("MeshCore connection or channel configuration changed")
 
     async def get_contacts(self, *, force: bool = False) -> list[dict]:
         """Retrieve the companion's contact list.

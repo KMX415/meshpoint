@@ -16,6 +16,7 @@ import time
 from dataclasses import dataclass
 from typing import Optional
 
+from src.models.meshtastic_hardware import HW_MODEL_PORTDUINO
 from src.models.packet import Protocol
 from src.transmit.duty_cycle import DutyCycleTracker
 from src.transmit.nodeinfo_exchange import NodeInfoExchanges
@@ -32,7 +33,6 @@ RESERVED_NODE_IDS: frozenset[int] = frozenset({0x00000000, 0xFFFFFFFF})
 
 PORTNUM_NODEINFO = 4
 HW_MODEL_PRIVATE_HW = 255
-HW_MODEL_PORTDUINO = 37
 DEFAULT_HOP_LIMIT = 3
 
 PRESET_DISPLAY_NAMES: dict[tuple[int, int], str] = {
@@ -275,7 +275,7 @@ class TxService:
         self,
         long_name: str,
         short_name: str,
-        hw_model: int = HW_MODEL_PRIVATE_HW,
+        hw_model: int = HW_MODEL_PORTDUINO,
     ) -> SendResult:
         """Broadcast a Meshtastic NodeInfo packet announcing this Meshpoint.
 

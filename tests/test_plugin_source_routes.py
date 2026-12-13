@@ -23,6 +23,8 @@ CATALOG = {"owner":"example", "repo":"catalog", "plugins":[ENTRY], "themes":[]}
 class TestPluginSourceRoutes(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
+        self.local_config = Path(self.tmp.name) / "local.yaml"
+        patch("src.config._get_local_yaml_path", return_value=self.local_config).start()
         root = Path(self.tmp.name)
         self.runtime = PluginRuntime(root / "apps", AppConfig(plugin_sources_enabled=True))
         self.jwt = JwtSessionService("test-source-" + "x" * 32, expiry_minutes=60, session_version=1)
@@ -47,6 +49,16 @@ class TestPluginSourceRoutes(unittest.TestCase):
 
     def add(self):
         return self.client.post("/api/plugin-sources", json={"url":URL,"trusted":True})
+
+    def test_install_preserves_latest_saved_settings(self):
+        self.login()
+        self.add()
+        self.runtime.config.plugins["hello-service"] = {"enabled": True, "removed": 1}
+        self.local_config.write_text("plugins:\n  hello-service:\n    keep: latest\n")
+        response = self.client.post("/api/plugin-sources/install", json={"source": URL, "id": "hello-service"})
+        self.assertEqual(response.status_code, 200)
+        self.persist.assert_called_with("plugins", {"hello-service": {
+            "keep": "latest", "enabled": False, "source": {"url": URL, "commit": SHA}}})
 
     def test_requires_admin(self):
         self.assertEqual(self.add().status_code, 401)

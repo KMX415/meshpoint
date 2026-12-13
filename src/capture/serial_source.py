@@ -444,6 +444,7 @@ class SerialCaptureSource(CaptureSource):
             "portnum": portnum,
             "payload": payload,
             "request_id": decoded.get("requestId", 0),
+            "bitfield": decoded.get("bitfield"),
         }
         channel_idx = packet.get("channel")
         if channel_idx is not None:

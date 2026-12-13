@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from typing import Any, Callable, Optional
 
 from src.analytics.stats_reporter import StatsReporter
@@ -12,6 +13,7 @@ from src.decode.packet_router import PacketRouter
 from src.hal.location import LocationSource, build_location_source
 from src.log_format import CYAN, DIM, GREEN, RESET
 from src.models.packet import Packet, Protocol, RawCapture
+from src.platform_guards import is_node_platform
 from src.radio.presets import MODEM_PRESETS, REGION_DEFAULTS, preset_from_params
 from src.relay.map_report import MapReportData
 from src.relay.meshtastic_transmitter import MeshtasticTransmitter
@@ -32,11 +34,50 @@ _SOURCE_LABELS = {
 }
 
 
+def resolve_mesh_node_id(config: AppConfig) -> int | None:
+    from src.transmit.tx_service import TxService
+
+    configured = config.transmit.node_id
+    if configured is not None:
+        return configured
+    device_id = (config.device.device_id or "").strip()
+    if not device_id:
+        return None
+    try:
+        return TxService._derive_node_id(device_id)
+    except RuntimeError:
+        return None
+
+
 class PipelineCoordinator:
     """Wires the full capture -> decode -> store -> broadcast pipeline."""
 
+    def set_gateway_node_id(self, node_id: int) -> None:
+        """Use the same resolved identity as the gateway decoder and transmitter."""
+        self._gateway_node_id = f"{node_id:08x}" if 0 < node_id < 0xffffffff else None
+
+    def local_meshtastic_id(self) -> str | None:
+        if not is_node_platform(self._config):
+            return self._gateway_node_id
+        # The daemon handshake can finish after startup or change on reconnect.
+        for source in self._capture._sources:
+            if source.name == "meshtasticd":
+                return self._normalize_node_id(source.local_node_id_hex)
+        return None
+
+    @staticmethod
+    def _normalize_node_id(value: str | None) -> str | None:
+        raw = (value or "").lower().removeprefix("!")
+        if not re.fullmatch(r"[0-9a-f]{1,8}", raw):
+            return None
+        normalized = raw.zfill(8)
+        return normalized if normalized not in ("00000000", "ffffffff") else None
+
     def __init__(self, config: AppConfig):
         self._config = config
+        self._gateway_node_id: str | None = None
+        if not is_node_platform(config):
+            self.set_gateway_node_id(resolve_mesh_node_id(config) or 0)
 
         self._db = DatabaseManager(config.storage.database_path)
         self._crypto = CryptoService(config.meshtastic.default_key_b64)
@@ -136,7 +177,7 @@ class PipelineCoordinator:
 
     async def start(self) -> None:
         await self._db.connect()
-        self._node_repo = NodeRepository(self._db)
+        self._node_repo = NodeRepository(self._db, self.local_meshtastic_id)
         self._packet_repo = PacketRepository(self._db)
         self._telemetry_repo = TelemetryRepository(self._db)
 
@@ -419,6 +460,12 @@ class PipelineCoordinator:
     async def _store_packet(self, packet: Packet) -> None:
         try:
             await self._packet_repo.insert(packet)
+            # Keep the raw observation and downstream callbacks. A rebroadcast
+            # is not a remote peer or a sample of a remote peer's telemetry.
+            if packet.protocol == Protocol.MESHTASTIC:
+                local = self.local_meshtastic_id()
+                if local and self._normalize_node_id(packet.source_id) == local:
+                    return
             await self._update_node(packet)
             await self._store_telemetry(packet)
         except Exception:
@@ -577,6 +624,7 @@ class PipelineCoordinator:
                 device_name,
                 channel_keys={name: value for name, value in self._config.meshtastic.channel_keys.items()
                               if self._crypto.get_channel_key(name) is not None} or None,
+                own_node_id=self._config.transmit.node_id,
             )
             if self._mqtt.connect():
                 logger.info(

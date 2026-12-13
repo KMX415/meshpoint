@@ -18,6 +18,7 @@ import logging
 from datetime import datetime
 from typing import Optional
 
+from src.models.meshtastic_hardware import HW_MODEL_PORTDUINO
 from src.transmit.broadcast_interval import (
     INTERVAL_DISABLED,
     INTERVAL_MAX_MINUTES,
@@ -25,7 +26,7 @@ from src.transmit.broadcast_interval import (
     BroadcastIntervalController,
     clamp_interval_minutes,
 )
-from src.transmit.tx_service import HW_MODEL_PORTDUINO, TxService
+from src.transmit.tx_service import TxService
 
 logger = logging.getLogger(__name__)
 

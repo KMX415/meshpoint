@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Callable, Optional
 
 from src.models.node import Node
 from src.storage.database import DatabaseManager
@@ -21,8 +21,25 @@ PHANTOM_ROW_PREDICATE = """
 class NodeRepository:
     """CRUD operations for mesh nodes."""
 
-    def __init__(self, db: DatabaseManager):
+    # Hide pre-upgrade echoes before sorting, limiting or aggregating.
+    # Keep history intact in case the operator changes radio identity.
+    _REMOTE = "(n.protocol != 'meshtastic' OR lower(ltrim(n.node_id, '!0')) IS NOT ltrim(?, '0'))"
+
+    def __init__(self, db: DatabaseManager, local_id: Callable[[], str | None] | None = None):
         self._db = db
+        self._local_id = local_id
+
+    def _excluded_id(self) -> str | None:
+        return self._local_id() if self._local_id else None
+
+    async def get_distribution(self, field: str) -> dict[str, int]:
+        if field not in ("role", "hardware_model"):
+            raise ValueError("Unsupported node distribution")
+        rows = await self._db.fetch_all(
+            f"SELECT {field}, COUNT(*) as cnt FROM nodes n WHERE {self._REMOTE} "
+            f"AND {field} IS NOT NULL GROUP BY {field}", (self._excluded_id(),)
+        )
+        return {r[field]: r["cnt"] for r in rows}
 
     async def upsert(self, node: Node) -> None:
         await self._db.execute(
@@ -125,20 +142,23 @@ class NodeRepository:
 
     async def get_all(self, limit: int = 500) -> list[Node]:
         rows = await self._db.fetch_all(
-            "SELECT * FROM nodes ORDER BY last_heard DESC LIMIT ?", (limit,)
+            f"SELECT * FROM nodes n WHERE {self._REMOTE} ORDER BY last_heard DESC LIMIT ?",
+            (self._excluded_id(), limit),
         )
         return [self._row_to_node(r) for r in rows]
 
     async def get_count(self) -> int:
-        row = await self._db.fetch_one("SELECT COUNT(*) as cnt FROM nodes")
+        row = await self._db.fetch_one(
+            f"SELECT COUNT(*) as cnt FROM nodes n WHERE {self._REMOTE}", (self._excluded_id(),)
+        )
         return row["cnt"] if row else 0
 
     async def get_active_count(
         self, hours: int = 24, protocol: str | None = None
     ) -> int:
         cutoff = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
-        query = "SELECT COUNT(*) as cnt FROM nodes WHERE last_heard >= ?"
-        params: tuple = (cutoff,)
+        query = f"SELECT COUNT(*) as cnt FROM nodes n WHERE {self._REMOTE} AND last_heard >= ?"
+        params: tuple = (self._excluded_id(), cutoff)
         if protocol:
             query += " AND protocol = ?"
             params += (protocol,)
@@ -147,7 +167,8 @@ class NodeRepository:
 
     async def get_with_position(self) -> list[Node]:
         rows = await self._db.fetch_all(
-            "SELECT * FROM nodes WHERE latitude IS NOT NULL AND longitude IS NOT NULL"
+            f"SELECT * FROM nodes n WHERE {self._REMOTE} "
+            "AND latitude IS NOT NULL AND longitude IS NOT NULL", (self._excluded_id(),)
         )
         return [self._row_to_node(r) for r in rows]
 
@@ -167,7 +188,7 @@ class NodeRepository:
     async def get_all_with_signal(self, limit: int = 500) -> list[dict]:
         """Return nodes with latest signal and telemetry from joined tables."""
         rows = await self._db.fetch_all(
-            """
+            f"""
             SELECT n.*,
                    p.rssi AS latest_rssi,
                    p.snr AS latest_snr,
@@ -197,10 +218,11 @@ class NodeRepository:
                        ROW_NUMBER() OVER (PARTITION BY node_id ORDER BY timestamp DESC) AS rn
                 FROM telemetry
             ) t ON t.node_id = n.node_id AND t.rn = 1
+            WHERE {self._REMOTE}
             ORDER BY n.last_heard DESC
             LIMIT ?
             """,
-            (limit,),
+            (self._excluded_id(), limit),
         )
         return [self._enrich_row(row) for row in rows]
 

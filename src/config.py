@@ -99,6 +99,8 @@ class MeshcoreUsbConfig:
     connection_type: str = "serial"
     tcp_host: str = "127.0.0.1"
     tcp_port: int = 5000
+    companion_boot_time: float = 2.0
+    serial_compatibility: str = "automatic"
 
 
 @dataclass
@@ -177,6 +179,8 @@ class DashboardConfig:
     port: int = 8080
     static_dir: str = "frontend"
     theme: str = "dark"
+    # Unset until an admin explicitly chooses shared units on this device.
+    display_units: dict[str, str] | None = None
     map_tile_url: str = "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
 
 
@@ -423,9 +427,32 @@ def _merge_dataclass(instance, overrides: dict):
     for key, value in overrides.items():
         if not hasattr(instance, key):
             continue
+        if isinstance(instance, DashboardConfig) and key == "display_units":
+            if (isinstance(value, dict) and set(value) == {"temperature", "distance"}
+                    and value["temperature"] in ("fahrenheit", "celsius")
+                    and value["distance"] in ("imperial", "metric")):
+                instance.display_units = value.copy()
+            elif value is not None:
+                logger.warning("Ignoring invalid dashboard.display_units")
+            continue
         if isinstance(instance, DashboardConfig) and key == "web_terminal_enabled":
             instance.web_terminal_enabled = value is True
             continue
+        if isinstance(instance, MeshcoreUsbConfig) and key == "serial_compatibility":
+            if value not in ("automatic", "library_default"):
+                logger.warning(
+                    "Ignoring invalid capture.meshcore_usb.serial_compatibility; keeping %s",
+                    instance.serial_compatibility,
+                )
+                continue
+        if isinstance(instance, MeshcoreUsbConfig) and key == "companion_boot_time":
+            if not isinstance(value, (int, float)) or not 2 <= value <= 60:
+                logger.warning(
+                    "Ignoring invalid capture.meshcore_usb.companion_boot_time "
+                    "(expected 2-60 seconds); keeping %s seconds", instance.companion_boot_time,
+                )
+                continue
+            value = float(value)
         current = getattr(instance, key)
         if dataclasses.is_dataclass(current) and isinstance(value, dict):
             _merge_dataclass(current, value)
@@ -564,7 +591,33 @@ def _get_local_yaml_path() -> Path:
     return _validated_config_path(raw)
 
 
-def save_section_to_yaml(section: str, values: dict | bool) -> None:
+def saved_plugin_section(plugin_id: str, fallback: object = None) -> dict:
+    """Read current plugin settings; use startup values only if absent on disk.
+
+    Plugins can save settings after startup. Reusing the startup copy when
+    changing enablement or provenance would overwrite those newer settings.
+    """
+    path = _get_local_yaml_path()
+    if path.exists():
+        with open(path, "r") as fh:
+            data = yaml.safe_load(fh)
+        if data is None:
+            data = {}
+        if not isinstance(data, dict):
+            raise ValueError("Saved configuration must be a mapping")
+        plugins = data.get("plugins", {})
+        if not isinstance(plugins, dict):
+            raise ValueError("Saved plugins must be a mapping")
+        if plugin_id in plugins:
+            if not isinstance(plugins[plugin_id], dict):
+                raise ValueError("Saved plugin settings must be a mapping")
+            return dict(plugins[plugin_id])
+    return dict(fallback) if isinstance(fallback, dict) else {}
+
+
+def save_section_to_yaml(
+    section: str, values: dict | bool, *, merge_subsection: str | None = None,
+) -> None:
     """Merge values into a section of local.yaml without destroying other sections.
 
     Reads the existing file (if any), updates only the specified section,
@@ -580,6 +633,11 @@ def save_section_to_yaml(section: str, values: dict | bool) -> None:
     if section not in existing:
         existing[section] = {}
     if isinstance(existing[section], dict) and isinstance(values, dict):
+        # Partial settings forms must preserve fields they do not manage.
+        if merge_subsection and merge_subsection in values:
+            saved = existing[section].get(merge_subsection)
+            if isinstance(saved, dict):
+                values = {**values, merge_subsection: {**saved, **values[merge_subsection]}}
         existing[section].update(values)
     else:
         existing[section] = values

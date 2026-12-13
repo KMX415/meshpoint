@@ -38,6 +38,22 @@ def is_excluded_data_relative(relative_parts: tuple[str, ...]) -> bool:
     return bool(_EXCLUDED_DATA_DIR_PATTERN.match(head))
 
 
+def iter_included_data_files(data_dir: Path):
+    """Yield backup files without descending into excluded top-level trees."""
+    for dirpath, dirnames, filenames in os.walk(data_dir):
+        base = Path(dirpath)
+        if base == data_dir:
+            dirnames[:] = [name for name in dirnames
+                          if not is_excluded_data_relative((name,))]
+        for name in filenames:
+            path = base / name
+            # Preserve the old exclusion of top-level files as well as folders.
+            if is_excluded_data_relative(path.relative_to(data_dir).parts):
+                continue
+            if path.is_file():
+                yield path
+
+
 def restore_finish_script(meshpoint_root: Path | None = None) -> Path:
     root = meshpoint_root or resolve_meshpoint_root()
     return root / "scripts" / "restore_finish.sh"
