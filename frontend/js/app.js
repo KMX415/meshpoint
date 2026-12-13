@@ -40,7 +40,10 @@ document.addEventListener('DOMContentLoaded', async () => {
         return;
     }
     window.installViewerAccess(identity);
-    const pluginPages = await window.loadPluginPages(identity);
+    const [displayState, pluginPages] = await Promise.all([
+        window.MeshpointDisplayUnits?.loadDevicePrefs?.() ?? 'error',
+        window.loadPluginPages(identity),
+    ]);
 
     const router = new Router({
         defaultRoute: 'dashboard',
@@ -144,7 +147,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     _bootTerminalPanel(router);
     _bootUpdatePanel(router);
     _bootConfigurationPanel(router);
-    _bootDangerousPanel(router);
+    _bootDangerousPanel(router, displayState);
     const pluginsRoot = document.getElementById('settings-plugins-panel');
     if (pluginsRoot && window.PluginsPanelController) {
         const plugins = new window.PluginsPanelController(pluginsRoot);
@@ -241,12 +244,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 });
 
-function _bootDangerousPanel(router) {
+function _bootDangerousPanel(router, displayState) {
     const root = document.getElementById('settings-dangerous-panel');
     if (!root || !window.DangerousPanelController) return;
     const prefsRoot = document.getElementById('meshpoint-display-prefs');
     if (prefsRoot && window.MeshpointDisplayForm) {
-        new window.MeshpointDisplayForm(prefsRoot);
+        new window.MeshpointDisplayForm(prefsRoot, displayState);
     }
     const backupRoot = document.getElementById('meshpoint-backup-restore');
     let backupCard = null;

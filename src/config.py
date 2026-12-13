@@ -179,6 +179,8 @@ class DashboardConfig:
     port: int = 8080
     static_dir: str = "frontend"
     theme: str = "dark"
+    # Unset until an admin explicitly chooses shared units on this device.
+    display_units: dict[str, str] | None = None
     map_tile_url: str = "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
 
 
@@ -423,6 +425,14 @@ def _merge_dataclass(instance, overrides: dict):
         return
     for key, value in overrides.items():
         if not hasattr(instance, key):
+            continue
+        if isinstance(instance, DashboardConfig) and key == "display_units":
+            if (isinstance(value, dict) and set(value) == {"temperature", "distance"}
+                    and value["temperature"] in ("fahrenheit", "celsius")
+                    and value["distance"] in ("imperial", "metric")):
+                instance.display_units = value.copy()
+            elif value is not None:
+                logger.warning("Ignoring invalid dashboard.display_units")
             continue
         if isinstance(instance, DashboardConfig) and key == "web_terminal_enabled":
             instance.web_terminal_enabled = value is True
