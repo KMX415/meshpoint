@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime, timezone
 
 from fastapi import APIRouter
@@ -11,6 +12,7 @@ from src.version import __version__
 
 router = APIRouter(prefix="/api/device", tags=["device"])
 
+_local_id: Callable[[], str | None] | None = None
 _identity: DeviceIdentity | None = None
 _ws_manager: WebSocketManager | None = None
 _relay_manager: RelayManager | None = None
@@ -21,8 +23,10 @@ def init_routes(
     identity: DeviceIdentity,
     ws_manager: WebSocketManager,
     relay_manager: RelayManager,
+    local_id: Callable[[], str | None] | None = None,
 ) -> None:
-    global _identity, _ws_manager, _relay_manager, _start_time
+    global _identity, _ws_manager, _relay_manager, _start_time, _local_id
+    _local_id = local_id
     _identity = identity
     _ws_manager = ws_manager
     _relay_manager = relay_manager
@@ -31,7 +35,8 @@ def init_routes(
 
 @router.get("")
 async def device_info():
-    return _identity.to_dict()
+    # Dashboard only. Do not add this field to upstream device registration.
+    return {**_identity.to_dict(), "meshtastic_node_id": _local_id() if _local_id else None}
 
 
 @router.get("/status")
