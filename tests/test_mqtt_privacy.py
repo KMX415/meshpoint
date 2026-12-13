@@ -1,4 +1,5 @@
 """MQTT egress policy: broadcasts only, and privacy across every packet format."""
+import base64
 from copy import deepcopy
 from dataclasses import replace
 import json
@@ -11,7 +12,11 @@ import pytest
 from meshtastic.protobuf.mesh_pb2 import Data, Position
 from meshtastic.protobuf.mqtt_pb2 import ServiceEnvelope
 
+from src.capture.meshtastic_packet_adapter import packet_dict_to_raw_capture
+from src.capture.serial_source import SerialCaptureSource
 from src.config import MqttConfig
+from src.decode.crypto_service import MESHTASTIC_DEFAULT_PSK, CryptoService
+from src.decode.packet_router import PacketRouter
 from src.models.packet import Packet, PacketType, Protocol
 from src.relay import mqtt_publisher as module
 from src.relay.mqtt_privacy import prepare_packet
@@ -32,7 +37,7 @@ def forbid_connections(monkeypatch):
 def packet(**changes):
     return replace(Packet(packet_id="12345678", source_id="11223344",
                           destination_id="ffffffff", protocol=Protocol.MESHTASTIC,
-                          packet_type=PacketType.TEXT, decrypted=True,
+                          packet_type=PacketType.TEXT, decrypted=True, ok_to_mqtt=True,
                           decoded_payload={"text": "synthetic broadcast"}), **changes)
 
 
@@ -221,3 +226,63 @@ def test_precision_changes_are_used_by_every_output_without_formatter_recreation
         body = next(c.args[1] for c in client.publish.call_args_list if "/2/json/" in c.args[0])
         payload = json.loads(body).get("payload", {})
         assert payload.get("latitude") == {"approximate": 12.35, "none": None, "exact": 12.3456789}[precision]
+
+
+def receive_position(path, bitfield):
+    crypto = CryptoService()
+    router = PacketRouter(crypto)
+    source = 0x11223344
+    destination = 0xFFFFFFFF
+    payload = Position(latitude_i=123456789, longitude_i=234567890).SerializeToString()
+    if path == "rf":
+        data = Data(portnum=3, payload=payload)
+        if bitfield is not None:
+            data.bitfield = bitfield
+        header = struct.pack("<III4B", destination, source, 123, 99, 8, 0, 0)
+        encrypted = crypto.encrypt_meshtastic(data.SerializeToString(), 123, source, MESHTASTIC_DEFAULT_PSK)
+        return router.decode(header + encrypted, protocol_hint=Protocol.MESHTASTIC)
+
+    decoded = {"portnum": 3, "payload": payload}
+    if bitfield is not None:
+        decoded["bitfield"] = bitfield
+    incoming = {"from": source, "to": destination, "id": 123, "channel": 0, "decoded": decoded}
+    if path == "api":
+        capture = packet_dict_to_raw_capture(incoming, "meshtasticd")
+        return router.decode_meshtastic_api(capture.meshtastic_api_packet, signal=capture.signal)
+
+    serial = SerialCaptureSource()
+    serial._radio_info["channel_table"][0] = "LongFast"
+    decoded["payload"] = base64.b64encode(payload).decode("ascii")
+    capture = serial._packet_to_raw_capture(incoming)
+    return router.decode(capture.payload, signal=capture.signal, protocol_hint=capture.protocol_hint,
+                         pre_decoded=capture.pre_decoded)
+
+
+@pytest.mark.parametrize("path", ["rf", "usb", "api"])
+@pytest.mark.parametrize("broker", ["invalid.invalid", "192.168.1.10"])
+@pytest.mark.parametrize("bitfield,consent", [(None, None), (0, False), (2, False), (1, True), (3, True)])
+def test_receiver_consent_controls_every_mqtt_output(path, broker, bitfield, consent):
+    received = receive_position(path, bitfield)
+    assert received.ok_to_mqtt is consent
+    pub, client, _ = publisher(broker=broker, location_precision="exact")
+    assert pub.publish(received) is (consent is True)
+    if not consent:
+        client.publish.assert_not_called()
+        assert pub.get_runtime_status()["blocked_opt_out_count"] == 1
+        return
+
+    calls = {call.args[0]: call.args[1] for call in client.publish.call_args_list}
+    blob = next(body for topic, body in calls.items() if "/2/e/" in topic)
+    assert ServiceEnvelope.FromString(blob).packet.decoded.bitfield == 1
+    assert any("/2/json/" in topic for topic in calls)
+    assert any(topic.startswith("homeassistant/") for topic in calls)
+
+
+@pytest.mark.parametrize("path", ["api", "usb"])
+@pytest.mark.parametrize("invalid", [-1, 1.5, True, "1", 0x100000001, {}, float("inf")])
+def test_invalid_receiver_bitfield_cannot_grant_consent(path, invalid):
+    received = receive_position(path, invalid)
+    assert received.ok_to_mqtt is None
+    pub, client, _ = publisher()
+    assert not pub.publish(received)
+    client.publish.assert_not_called()

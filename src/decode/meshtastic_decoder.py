@@ -52,6 +52,7 @@ class MeshtasticDecoder:
         raw_app_payload: Optional[bytes] = None
         request_id = 0
         remote_channel_name: Optional[str] = None
+        ok_to_mqtt: Optional[bool] = None
 
         if pre_decoded is not None:
             # Stick already decrypted; ciphertext discarded by protobuf oneof.
@@ -62,6 +63,7 @@ class MeshtasticDecoder:
             raw_app_payload = pre_decoded.get("payload") or None
             request_id = pre_decoded.get("request_id", 0)
             remote_channel_name = pre_decoded.get("channel_name")
+            ok_to_mqtt = ok_to_mqtt_from_bitfield(pre_decoded.get("bitfield"))
             if decoded_payload is not None:
                 decrypted = True
 
@@ -113,6 +115,7 @@ class MeshtasticDecoder:
                     )
                     if decoded_payload is not None:
                         decrypted = True
+                        ok_to_mqtt = read_ok_to_mqtt(decrypted_bytes)
                     else:
                         logger.warning(
                             "PKI DM from %08x: decrypt OK but payload parse failed",
@@ -154,6 +157,7 @@ class MeshtasticDecoder:
                 if decoded_payload is not None:
                     decrypted = True
                     matched_channel_index = key_index
+                    ok_to_mqtt = read_ok_to_mqtt(decrypted_bytes)
                     break
 
         if not decrypted and encrypted_payload:
@@ -182,6 +186,7 @@ class MeshtasticDecoder:
             decoded_payload=decoded_payload,
             encrypted_payload=encrypted_payload if not decrypted else None,
             raw_app_payload=raw_app_payload,
+            ok_to_mqtt=ok_to_mqtt,
             raw_radio_packet=bytes(raw_bytes),
             decrypted=decrypted,
             matched_channel_index=matched_channel_index,
@@ -272,6 +277,7 @@ class MeshtasticDecoder:
             decoded_payload=decoded_payload,
             encrypted_payload=None,
             raw_app_payload=raw_app_payload,
+            ok_to_mqtt=ok_to_mqtt_from_bitfield(decoded.get("bitfield")),
             raw_radio_packet=None,
             decrypted=True,
             signal=signal,
@@ -495,3 +501,27 @@ def _decoded_from_api_fields(
     if portnum:
         return {"portnum": portnum}, PacketType.UNKNOWN
     return None, PacketType.UNKNOWN
+
+
+BITFIELD_OK_TO_MQTT_MASK = 0x01  # firmware: BITFIELD_OK_TO_MQTT_SHIFT 0
+
+
+def ok_to_mqtt_from_bitfield(bitfield: Any) -> Optional[bool]:
+    """Only a valid protobuf uint32 can convey the sender's MQTT choice."""
+    if type(bitfield) is not int or not 0 <= bitfield <= 0xFFFFFFFF:
+        return None
+    return bool(bitfield & BITFIELD_OK_TO_MQTT_MASK)
+
+
+def read_ok_to_mqtt(decrypted: bytes) -> Optional[bool]:
+    """Read the OK-to-MQTT bit from a decrypted Data protobuf."""
+    try:
+        from meshtastic.protobuf import mesh_pb2
+
+        data_msg = mesh_pb2.Data()
+        data_msg.ParseFromString(decrypted)
+        if not data_msg.HasField("bitfield"):
+            return None
+        return ok_to_mqtt_from_bitfield(data_msg.bitfield)
+    except Exception:
+        return None
