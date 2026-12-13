@@ -57,6 +57,18 @@ def enable(admin, pages):
     return result
 
 
+def test_index_bookmark_uses_dashboard_session_and_versioned_assets(public_app):
+    from src.api.html_assets import BOOT_TOKEN
+
+    _, public, admin, _, _ = public_app
+    assert public.get("/index.html", follow_redirects=False).headers["location"] == "/login"
+    for path in ("/", "/index.html"):
+        response = admin.get(path)
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "no-cache"
+        assert f"js/configuration/meshcore_card.js?v={BOOT_TOKEN}" in response.text
+
+
 def test_default_disabled(public_app):
     config, public, _, _, _ = public_app
     assert config.web_auth.public_view_enabled is False

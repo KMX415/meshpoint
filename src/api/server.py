@@ -391,6 +391,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     async def serve_login_page():
         return _serve_auth_page(static_dir, "login.html")
 
+    @app.get("/index.html", include_in_schema=False)
     @app.get("/", include_in_schema=False)
     async def serve_dashboard_root(request: Request):
         # Gate the dashboard HTML behind auth with a 302 redirect so

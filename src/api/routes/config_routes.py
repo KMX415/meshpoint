@@ -714,6 +714,7 @@ async def update_channels(
     _config.meshtastic.channel_keys = channel_keys
 
     if _crypto and hasattr(_crypto, "add_channel_key"):
+        _crypto.primary_channel_name = _config.meshtastic.primary_channel_name
         _crypto.clear_channel_keys()
         for name, key_b64 in channel_keys.items():
             _crypto.add_channel_key(name, key_b64)
