@@ -304,8 +304,8 @@ class MeshcoreConfigCard {
     _buildChannelRows(channelKeys) {
         return channelKeys.map((ch, i) => {
             const idx = i + 1;
-            const name = this._esc(ch.name || '');
-            const keyHex = this._esc(ch.key_hex || '');
+            const name = this._esc(ch.name || '').replaceAll('"', '&quot;');
+            const keyHex = this._esc(ch.key_hex || '').replaceAll('"', '&quot;');
             return `
                 <tr class="ch-table__row" data-index="${idx}">
                     <td class="ch-table__idx">${idx}</td>
@@ -315,10 +315,12 @@ class MeshcoreConfigCard {
                     </td>
                     <td class="ch-table__psk-cell">
                         <input class="ch-table__name-input" data-field="key_hex"
-                               type="password" value="${keyHex}"
+                               type="password" value="${keyHex}" ${ch.key_unavailable ? 'data-needs-repair' : ''}
                                placeholder="32-char hex (empty = hashtag)" />
                         <button class="ch-table__reveal" type="button"
                                 title="Show/hide key">&#128065;</button>
+                        ${ch.key_unavailable ? '<small>Channel unavailable. Re-enter its key or remove the channel.</small>'
+                            : ch.slot_unverified ? '<small>Companion slot unverified. Sending is blocked until sync succeeds.</small>' : ''}
                     </td>
                 </tr>
             `;
@@ -353,6 +355,9 @@ class MeshcoreConfigCard {
     }
 
     _wireChannelHandlers(scope) {
+        scope.querySelectorAll('[data-needs-repair]').forEach(input => {
+            input.addEventListener('input', () => input.removeAttribute('data-needs-repair'));
+        });
         scope.querySelectorAll('.ch-table__reveal').forEach((btn) => {
             btn.addEventListener('click', () => {
                 const input = btn.closest('tr').querySelector('[data-field="key_hex"]');
@@ -434,6 +439,11 @@ class MeshcoreConfigCard {
     }
 
     async _saveChannels() {
+        // A numeric YAML value may look like valid hex once shown in a text field.
+        if (this._body.querySelector('[data-mc-channels-body] [data-needs-repair]')) {
+            this._setStatus('error', 'Re-enter unavailable keys or remove those channels first.');
+            return;
+        }
         const rows = this._body.querySelectorAll(
             '[data-mc-channels-body] tr:not(.ch-table__row--locked)',
         );
@@ -449,6 +459,7 @@ class MeshcoreConfigCard {
         if (res) {
             this._setStatus('success', 'Channels saved.');
             this._api.toast('MeshCore channels saved');
+            await this._api.refresh();
         } else {
             this._setStatus('error', 'Save failed.');
         }

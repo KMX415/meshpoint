@@ -196,6 +196,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         await pipeline.start()
         await plugin_runtime.start(pipeline, ws_manager)
 
+        import asyncio
         message_repo = MessageRepository(pipeline.database)
         tx_service = _build_tx_service(config, pipeline)
         mc_source = _find_meshcore_source(pipeline)
@@ -203,11 +204,17 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         if tx_service and hasattr(tx_service, '_meshcore_tx'):
             meshcore_tx_ref = tx_service._meshcore_tx
             if meshcore_tx_ref and meshcore_tx_ref.connected:
-                import asyncio
                 asyncio.get_running_loop().create_task(
                     _send_meshcore_advert(meshcore_tx_ref, mc_source)
                 )
         if meshcore_tx_ref and mc_source:
+            # Capture may already have connected before the callback was registered.
+            # Leave unrelated companion slots alone during initial verification.
+            if meshcore_tx_ref.connected and config.meshcore.channel_keys:
+                asyncio.create_task(
+                    meshcore_tx_ref.sync_channels(config.meshcore.channel_keys, clear_extras=False),
+                    name="meshcore-initial-channel-sync",
+                )
             from src.transmit.meshcore_repeats import MeshcoreHeardRepeats
 
             feedback = MeshcoreHeardRepeats(message_repo, ws_manager.broadcast)
@@ -220,7 +227,6 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         _setup_inbound_responder(pipeline, tx_service, config)
         setup_meshcore_contact_enrichment(pipeline, meshcore_tx_ref)
         if meshcore_tx_ref and meshcore_tx_ref.connected:
-            import asyncio
             loop = asyncio.get_running_loop()
             loop.create_task(
                 sync_meshcore_contacts_to_nodes(pipeline, meshcore_tx_ref)
@@ -255,7 +261,6 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         _wire_native_relay(pipeline, tx_service)
 
         global _noise_floor_emitter_task
-        import asyncio
         _noise_floor_emitter_task = asyncio.get_running_loop().create_task(
             _noise_floor_emitter_loop(noise_floor_tracker, ws_manager)
         )
