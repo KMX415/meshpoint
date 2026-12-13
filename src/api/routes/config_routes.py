@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import subprocess
-from typing import Optional
+from typing import Literal, Optional
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -52,6 +52,37 @@ _channel_hash_resolver = None
 _serial_sources: list = []
 _bridge_status_provider = None
 _meshcore_sources: list = []
+
+
+class DisplayUnits(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    temperature: Literal["fahrenheit", "celsius"]
+    distance: Literal["imperial", "metric"]
+
+
+@router.get("/dashboard/display-units", response_model=DisplayUnits | None)
+async def get_display_units(claims: SessionClaims = Depends(require_auth)):
+    if _config is None:
+        raise HTTPException(503, "Config not loaded")
+    return _config.dashboard.display_units
+
+
+@router.put("/dashboard/display-units")
+async def update_display_units(
+    req: DisplayUnits,
+    claims: SessionClaims = Depends(require_admin),
+    audit=Depends(get_audit_writer),
+):
+    if _config is None:
+        raise HTTPException(503, "Config not loaded")
+    units = req.model_dump()
+    with audit.timed_action(user=claims.subject, action="config.display_units", params=units):
+        try:
+            save_section_to_yaml("dashboard", {"display_units": units})
+        except OSError as exc:
+            raise HTTPException(500, "Could not save display units") from exc
+        _config.dashboard.display_units = units
+    return {"saved": True, "restart_required": False}
 
 
 class DashboardUpdate(BaseModel):

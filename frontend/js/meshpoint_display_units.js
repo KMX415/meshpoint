@@ -1,5 +1,5 @@
 /**
- * Browser-local display unit preferences for the Meshpoint dashboard.
+ * Device display units with a browser-local fallback for upgrades and offline use.
  *
  * Meshtastic telemetry stores temperature in Celsius and altitude in meters.
  * This module converts at display time only; edge storage is unchanged.
@@ -32,6 +32,34 @@ let _prefs = _load();
 class MeshpointDisplayUnits {
     static getPrefs() {
         return { ..._prefs };
+    }
+
+    static async loadDevicePrefs() {
+        try {
+            const res = await fetch('/api/config/dashboard/display-units', {
+                cache: 'no-store', signal: AbortSignal.timeout(5000),
+            });
+            if (!res.ok) return 'error';
+            const units = await res.json();
+            if (units === null) return 'unset';
+            if (!['fahrenheit', 'celsius'].includes(units.temperature)
+                || !['imperial', 'metric'].includes(units.distance)) return 'error';
+            this.savePrefs(units);
+            return 'shared';
+        } catch {
+            return 'error';
+        }
+    }
+
+    static async saveDevicePrefs(units) {
+        const res = await fetch('/api/config/dashboard/display-units', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(units),
+            signal: AbortSignal.timeout(10000),
+        });
+        if (!res.ok || (await res.json()).saved !== true) throw new Error('Display units not saved');
+        this.savePrefs(units);
     }
 
     static savePrefs(next) {

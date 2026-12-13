@@ -58,6 +58,8 @@ dashboard:
   host: "0.0.0.0"
   port: 8080
   static_dir: "frontend"
+  # Leave unset to preserve existing browser preferences until an admin saves units.
+  # display_units: {temperature: celsius, distance: metric}
 
 device:
   device_name: "Meshpoint"
