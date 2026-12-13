@@ -5,6 +5,7 @@ import logging
 from typing import Optional
 
 from src.models.packet import Packet, PacketType, Protocol
+from src.radio.receive_policy import permits_packet_tx
 from src.relay.dedup_filter import DeduplicationFilter
 from src.relay.rate_limiter import RateLimiter
 
@@ -82,6 +83,8 @@ class RelayManager:
 
     def evaluate(self, packet: Packet) -> RelayDecision:
         """Decide whether a captured packet should be relayed."""
+        if not permits_packet_tx(packet):
+            return RelayDecision(False, "receive_only_network")
         if not self._enabled:
             return RelayDecision(False, "relay_disabled")
 
@@ -148,6 +151,8 @@ class RelayManager:
         through asyncio). We detect at call time and dispatch
         accordingly so both backends share the same RelayManager.
         """
+        if not permits_packet_tx(packet):
+            return
         if self._transmit_fn is None:
             logger.warning("No transmit function registered for relay")
             return

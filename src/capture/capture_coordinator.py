@@ -91,6 +91,12 @@ class CaptureCoordinator:
             async for raw_capture in source.packets():
                 if not self._running:
                     break
+                if raw_capture.capture_source == "concentrator":
+                    from src.radio.receive_policy import permits_packet_tx
+                    if not permits_packet_tx(raw_capture):
+                        # Counters were updated at capture. Do not let passive traffic
+                        # consume the bounded queue used by the main network.
+                        continue
                 try:
                     self._queue.put_nowait(raw_capture)
                 except asyncio.QueueFull:

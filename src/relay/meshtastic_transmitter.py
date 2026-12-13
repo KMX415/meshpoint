@@ -13,6 +13,7 @@ from typing import Optional
 
 from src.config import RelayConfig
 from src.models.packet import Packet, Protocol
+from src.radio.receive_policy import permits_packet_tx
 
 logger = logging.getLogger(__name__)
 
@@ -86,6 +87,8 @@ class MeshtasticTransmitter:
         Called from RelayManager._relay via asyncio.to_thread,
         so this runs in a worker thread -- safe for blocking I/O.
         """
+        if not permits_packet_tx(packet):
+            return
         if not self._connected or self._interface is None:
             logger.debug("Relay TX skipped: no radio connected")
             return
@@ -120,6 +123,8 @@ class MeshtasticTransmitter:
             )
 
     def _send_meshtastic(self, packet: Packet) -> None:
+        if not permits_packet_tx(packet):
+            return
         portnum = self._resolve_portnum(packet)
         destination = self._parse_destination(packet.destination_id)
         hop_limit = max(packet.hop_limit - 1, 0)

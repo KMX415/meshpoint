@@ -10,6 +10,7 @@ from src.config import MqttConfig
 from src.decode.crypto_service import CryptoService
 from src.decode.meshtastic_decoder import MeshtasticDecoder
 from src.models.packet import PacketType
+from src.radio.receive_policy import ReceiveEpoch, ReceiveOrigin
 from src.relay.mqtt_publisher import MqttPublisher
 from src.transmit.meshtastic_inbound_handler import MeshtasticInboundHandler, should_handle_inbound
 
@@ -156,6 +157,34 @@ async def test_private_request_reaches_handler_only_with_correct_key(crypto):
     tx.send_traceroute_reply.return_value = Mock(success=True)
     await handler.handle(private)
     tx.send_traceroute_reply.assert_awaited_once_with(private)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role,active,name,allowed", [
+    ("main", True, "private", True),
+    ("main", True, "remote", False),
+    ("main", False, "private", False),
+    ("receive_only", True, "private", False),
+    ("receive_only", True, "remote", False),
+    (None, True, "private", False),
+])
+async def test_private_traceroute_requires_channel_and_capture_eligibility(
+    crypto, role, active, name, allowed
+):
+    wire = frame(crypto, Data(portnum=70, want_response=True), name=name, dest=LOCAL)
+    packet = MeshtasticDecoder(crypto).decode(wire)
+    assert packet.decrypted and packet.channel_unverified == (name == "remote")
+    packet.capture_source = "concentrator"
+    if role is not None:
+        packet.receive_origin = ReceiveOrigin("rx", role, "test", ReceiveEpoch(active=active))
+    assert should_handle_inbound(packet, f"{LOCAL:08x}") is allowed
+    tx = AsyncMock()
+    tx.send_traceroute_reply.return_value = Mock(success=True)
+    await MeshtasticInboundHandler(tx, LOCAL).handle(packet)
+    if allowed:
+        tx.send_traceroute_reply.assert_awaited_once_with(packet)
+    else:
+        assert not tx.mock_calls
 
 
 def test_zero_hash_cannot_be_mistaken_for_primary_channel(crypto):

@@ -17,7 +17,7 @@ from typing import Optional
 from src.hal.sx1302_access import serialized_hal, send_immediate
 from src.hal.concentrator_config import ConcentratorChannelPlan
 from src.hal.sx1302_signatures import apply_signatures
-from src.hal.sx1302_preamble import configure_service_preamble
+from src.hal.sx1302_preamble import configure_multi_sf_preamble, configure_service_preamble
 from src.hal.sx1302_spectral_scan import (
     SpectralScanResult,
     SX1302SpectralScan,
@@ -80,6 +80,7 @@ class ConcentratorPacket:
     coderate: int
     crc_ok: bool
     timestamp_us: int
+    if_chain: int = -1
 
 
 class SX1302Wrapper:
@@ -108,6 +109,7 @@ class SX1302Wrapper:
         self._started = False
         self._generation = 0
         self._service_modem_enabled = False
+        self._multi_sf_enabled = False
         self._debug_rx = os.getenv("MESHPOINT_DEBUG_RX") == "1"
         self._crc_bad_count = 0
         self._no_crc_count = 0
@@ -185,12 +187,14 @@ class SX1302Wrapper:
     @serialized_hal
     def configure(self, plan: ConcentratorChannelPlan) -> None:
         """Apply board, RF, and IF channel configuration before start."""
+        plan.validate_rf_mapping()
         if self._lib is None:
             self.load()
 
         self._configure_board()
         self._configure_rf_chains(plan)
         self._configure_if_channels(plan)
+        self._multi_sf_enabled = any(ch.enabled for ch in plan.multi_sf_channels)
         self._service_modem_enabled = bool(
             plan.single_sf_channel and plan.single_sf_channel.enabled
         )
@@ -206,6 +210,8 @@ class SX1302Wrapper:
         if result != LGW_HAL_SUCCESS:
             raise RuntimeError("lgw_start() failed")
         try:
+            if self._multi_sf_enabled:
+                configure_multi_sf_preamble(self._lib)
             if self._service_modem_enabled:
                 configure_service_preamble(self._lib)
         except Exception:
@@ -300,6 +306,7 @@ class SX1302Wrapper:
                     coderate=pkt.coderate,
                     crc_ok=(pkt.status == STAT_CRC_OK),
                     timestamp_us=pkt.count_us,
+                    if_chain=int(pkt.if_chain),
                 )
             )
 
@@ -497,12 +504,18 @@ class SX1302Wrapper:
             logger.debug("RF chain %d: %d Hz", rf_chain, freq_hz)
 
     def _configure_if_channels(self, plan: ConcentratorChannelPlan) -> None:
+        plan.validate_rf_mapping()
         radio_0_freq = plan.radio_0_freq_hz
 
         for i, ch in enumerate(plan.multi_sf_channels[:LGW_MULTI_NB]):
             conf = LgwConfRxifS()
             conf.enable = ch.enabled
-            conf.rf_chain = 0 if ch.frequency_hz <= radio_0_freq + 500_000 else 1
+            conf.rf_chain = (
+                ch.rf_chain if ch.rf_chain is not None
+                else (0 if ch.frequency_hz <= radio_0_freq + 500_000 else 1)
+            )
+            if ch.enabled:
+                logger.info("RX IF%d: %.4f MHz RF%d BW125", i, ch.frequency_hz / 1e6, conf.rf_chain)
             center = radio_0_freq if conf.rf_chain == 0 else plan.radio_1_freq_hz
             conf.freq_hz = ch.frequency_hz - center
 
@@ -514,8 +527,12 @@ class SX1302Wrapper:
             ch = plan.single_sf_channel
             conf = LgwConfRxifS()
             conf.enable = ch.enabled
-            conf.rf_chain = 0
-            conf.freq_hz = ch.frequency_hz - radio_0_freq
+            conf.rf_chain = ch.rf_chain if ch.rf_chain is not None else 0
+            center = radio_0_freq if conf.rf_chain == 0 else plan.radio_1_freq_hz
+            conf.freq_hz = ch.frequency_hz - center
+            if ch.enabled:
+                logger.info("RX IF8: %.4f MHz RF%d BW%d",
+                            ch.frequency_hz / 1e6, conf.rf_chain, ch.bandwidth_khz)
             conf.bandwidth = BW_KHZ_TO_HAL.get(ch.bandwidth_khz, BW_250KHZ)
             conf.datarate = ch.spreading_factor
 

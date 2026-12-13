@@ -10,6 +10,7 @@ from src.config import AppConfig
 from src.coordinator import PipelineCoordinator
 from src.models.node import Node
 from src.models.packet import Packet, PacketType, Protocol, RawCapture
+from src.radio.receive_policy import ReceiveEpoch, ReceiveOrigin
 from src.storage.node_repository import NodeRepository
 from src.storage.packet_repository import PacketRepository
 from src.storage.telemetry_repository import TelemetryRepository
@@ -36,11 +37,23 @@ class TestOwnNodeEcho(IsolatedAsyncioTestCase):
         packet = Packet("1", source, "ffffffff", protocol, kind, decoded_payload=data)
         c = self.coord
         c._router.decode = Mock(return_value=packet)
-        await c._process_capture(RawCapture(b"", None, "concentrator"))
+        origin = ReceiveOrigin("main", "main", "test", ReceiveEpoch())
+        await c._process_capture(RawCapture(b"", None, "concentrator", receive_origin=origin))
+        self.assertIs(packet.receive_origin, origin)
         c._notify_callbacks.assert_called_with(packet)
         c._relay.process_packet.assert_awaited_with(packet)
         c._publish_mqtt.assert_called_with(packet)
         c._record_stats.assert_called_with(packet)
+
+    async def test_unidentified_concentrator_capture_stops_before_echo_handling(self):
+        c = self.coord
+        c._router.decode = Mock()
+        await c._process_capture(RawCapture(b"", None, "concentrator"))
+        c._router.decode.assert_not_called()
+        c._notify_callbacks.assert_not_called()
+        c._relay.process_packet.assert_not_awaited()
+        c._publish_mqtt.assert_not_called()
+        self.assertEqual(await c.packet_repo.get_count(), 0)
 
     async def test_own_echo_keeps_packet_pipeline_without_peer_state(self):
         c = self.coord

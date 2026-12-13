@@ -45,6 +45,8 @@ class ChannelConfig:
     bandwidth_khz: int = 125
     spreading_factor: int = 0
     enabled: bool = True
+    # Optional receive RF chain; None preserves the legacy mapping.
+    rf_chain: int | None = None
 
 
 @dataclass
@@ -227,6 +229,30 @@ class ConcentratorChannelPlan:
             multi_sf_base_hz=917_200_000,
         )
 
+    def validate_rf_mapping(self) -> None:
+        """Reject invalid explicit mappings before any hardware access.
+
+        SX1302 HAL v2.1 uses a 1.6 MHz RF receive bandwidth. The
+        complete IF channel must fit within that bandwidth. Implicit
+        mappings retain their existing HAL validation and behavior.
+        """
+        channels = [(i, ch) for i, ch in enumerate(self.multi_sf_channels)]
+        if self.single_sf_channel is not None:
+            channels.append((8, self.single_sf_channel))
+        for index, ch in channels:
+            if ch.rf_chain is None:
+                continue
+            if type(ch.rf_chain) is not int or ch.rf_chain not in (0, 1):
+                raise ValueError(f"IF{index}: rf_chain must be 0, 1, or None")
+            if not ch.enabled:
+                continue
+            allowed_bw = (125,) if index < 8 else (125, 250, 500)
+            if ch.bandwidth_khz not in allowed_bw:
+                raise ValueError(f"IF{index}: unsupported receive bandwidth")
+            center = (self.radio_0_freq_hz, self.radio_1_freq_hz)[ch.rf_chain]
+            if abs(ch.frequency_hz - center) + ch.bandwidth_khz * 500 > 800_000:
+                raise ValueError(f"IF{index}: channel exceeds RF{ch.rf_chain} receive bandwidth")
+
     def to_hal_config(self) -> dict:
         """Convert to a dict suitable for HAL configuration."""
         config = {
@@ -238,6 +264,7 @@ class ConcentratorChannelPlan:
                     "freq_hz": ch.frequency_hz,
                     "bandwidth_khz": ch.bandwidth_khz,
                     "enabled": ch.enabled,
+                    **({"rf_chain": ch.rf_chain} if ch.rf_chain is not None else {}),
                 }
                 for i, ch in enumerate(self.multi_sf_channels)
             ],
@@ -249,6 +276,8 @@ class ConcentratorChannelPlan:
                 "bandwidth_khz": self.single_sf_channel.bandwidth_khz,
                 "spreading_factor": self.single_sf_channel.spreading_factor,
                 "enabled": self.single_sf_channel.enabled,
+                **({"rf_chain": self.single_sf_channel.rf_chain}
+                   if self.single_sf_channel.rf_chain is not None else {}),
             }
 
         return config
