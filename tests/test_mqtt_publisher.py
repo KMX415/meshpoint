@@ -110,6 +110,22 @@ class TestOkToMqtt(unittest.TestCase):
 
 
 class TestHomeAssistantState(unittest.TestCase):
+    def test_temperature_discovery_uses_celsius(self):
+        client = MagicMock()
+        ha = HomeAssistantDiscovery(client, "!deadbeef")
+        packet = MagicMock(source_id="abcd1234", decoded_payload={"temperature": 0.0})
+
+        ha.announce_node(packet)
+
+        client.publish.assert_called_once()
+        (topic, body), options = client.publish.call_args
+        self.assertEqual(topic, "homeassistant/sensor/meshpoint_abcd1234/temperature/config")
+        self.assertEqual(options, {"qos": 1, "retain": True})
+        config = json.loads(body)
+        self.assertEqual(config["unit_of_measurement"], "\N{DEGREE SIGN}C")
+        self.assertEqual(config["device_class"], "temperature")
+        self.assertEqual(config["state_topic"], "meshpoint/abcd1234/telemetry")
+
     def test_telemetry_publishes_retained_json_state(self):
         client = MagicMock()
         ha = HomeAssistantDiscovery(client, "!deadbeef")
@@ -126,7 +142,7 @@ class TestHomeAssistantState(unittest.TestCase):
         client.publish.assert_called_once()
         topic, body = client.publish.call_args[0][:2]
         self.assertEqual(topic, "meshpoint/abcd1234/telemetry")
-        self.assertEqual(json.loads(body)["battery_level"], 85)
+        self.assertEqual(json.loads(body), {"battery_level": 85, "temperature": 22.5})
         self.assertEqual(client.publish.call_args[1].get("retain"), True)
 
     def test_position_publishes_retained_json_state(self):

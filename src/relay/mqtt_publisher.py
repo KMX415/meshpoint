@@ -491,7 +491,7 @@ class HomeAssistantDiscovery:
             "device": self._device_block(node_id),
             "state_topic": f"meshpoint/{node_id}/telemetry",
             "value_template": "{{ value_json.temperature }}",
-            "unit_of_measurement": "Â°C",
+            "unit_of_measurement": "\u00b0C",
             "device_class": "temperature",
         }
         return topic, json.dumps(config)
