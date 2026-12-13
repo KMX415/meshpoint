@@ -74,6 +74,29 @@ async def test_save_restart_reconnect_and_return_to_automatic(tmp_path, monkeypa
 
 
 @pytest.mark.asyncio
+async def test_auto_detect_usb_form_survives_restart(tmp_path, monkeypatch):
+    path = tmp_path / "local.yaml"
+    monkeypatch.setenv("CONCENTRATOR_CONFIG", str(path))
+    path.write_text("capture:\n  sources: [meshcore_usb]\n", encoding="utf-8")
+    monkeypatch.setattr(routes, "_config", load_config())
+    result = await routes.update_meshcore_usb(
+        routes.MeshcoreUsbUpdate(
+            enable_source=True, auto_detect=True, serial_port="", baud_rate=115200,
+            serial_compatibility="library_default", companion_boot_time=17.5,
+        ),
+        MagicMock(), MagicMock(),
+    )
+    assert result["restart_required"]
+    capture = enrich_config_payload(load_config(), {})["capture"]
+    assert "meshcore_usb" in capture["sources"]
+    usb = capture["meshcore_usb"]
+    assert usb["auto_detect"] is True
+    assert not usb["serial_port"]
+    assert usb["serial_compatibility"] == "library_default"
+    assert usb["companion_boot_time"] == 17.5
+
+
+@pytest.mark.asyncio
 async def test_tcp_ignores_saved_serial_mode():
     source = MeshcoreUsbCaptureSource(connection_type="tcp", serial_compatibility="library_default")
     tcp = MagicMock()

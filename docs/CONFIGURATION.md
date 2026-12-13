@@ -280,6 +280,11 @@ default** opens the port with the MeshCore library's own settings. Save the USB
 source and restart the service to apply either choice. If the companion enters
 its boot console or fails to connect, return to Automatic and restart.
 
+If **Serial compatibility** and **Companion boot time** both disappear after
+an update, open the dashboard at its root URL and hard-refresh the page.
+Both fields should remain visible when a USB companion connects. If they
+are still missing, check the installed revision before changing any settings.
+
 This option affects serial opens and reconnects only. It does not change port
 discovery, TCP connections or the DTR reset during recovery. To test with one
 known companion, keep its serial port pinned and auto-detection off.

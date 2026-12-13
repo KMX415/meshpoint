@@ -50,3 +50,49 @@ test('offline USB companion can switch modes, reload and revert without changing
     await card._saveUsbSource({ preventDefault() {} });
     assert.ok(!('serial_compatibility' in saved));
 });
+
+
+test('USB controls stay available after restart with an auto-detected online companion', () => {
+    const window = {};
+    const document = { createElement: () => ({ get innerHTML() { return this.textContent; } }) };
+    const context = vm.createContext({ window, document });
+    for (const file of ['platform/platform_context.js', 'configuration/meshcore_card.js']) {
+        vm.runInContext(fs.readFileSync(path.join(__dirname, '../../frontend/js', file), 'utf8'), context);
+    }
+
+    const article = {};
+    const form = { closest: () => article, addEventListener() {} };
+    const mode = {}, boot = {}, auto = {};
+    const body = { querySelector: () => null, querySelectorAll: () => [] };
+    const fields = {
+        '[data-mc-usb-form]': form,
+        '[data-mc-usb-compatibility]': mode,
+        '[data-mc-usb-companion-boot-time]': boot,
+        '[data-mc-usb-autodetect]': auto,
+        '[data-mc-body]': body,
+        '[data-mc-status]': { dataset: {} },
+    };
+    const root = { querySelector: key => fields[key] || null };
+    const card = new window.MeshcoreConfigCard({});
+    card.mount(root);
+    const usbForm = root.innerHTML.match(/<form[^>]*data-mc-usb-form[^>]*>([\s\S]*?)<\/form>/)[1];
+    assert.match(usbForm, /<select[^>]*data-mc-usb-compatibility/);
+    assert.match(usbForm, /<input[^>]*data-mc-usb-companion-boot-time/);
+
+    for (const connected of [true, false, true]) {
+        card.render({
+            device: { platform: 'gateway' },
+            capture: { sources: ['meshcore_usb'], meshcore_usb: {
+                auto_detect: true, serial_port: null, connection_type: 'serial',
+                serial_compatibility: 'library_default', companion_boot_time: 17.5,
+            } },
+            meshcore: { connected, channel_keys: [] },
+        });
+        assert.equal(article.hidden, false);
+        assert.equal(auto.checked, true);
+        assert.equal(mode.disabled, false);
+        assert.equal(mode.value, 'library_default');
+        assert.equal(boot.value, 17.5);
+        assert.equal(body.innerHTML.includes('data-mc-identity'), connected);
+    }
+});
