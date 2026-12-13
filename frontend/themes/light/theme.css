@@ -1174,3 +1174,9 @@ html[data-theme="light"] .auth-panel {
 :where(html[data-theme="light"]) .danger-modal__input {
     background: color-mix(in srgb, var(--text-primary) 4%, transparent);
 }
+
+/* Brightening the cyan button reduces contrast against the pale label. */
+html[data-theme="light"] .nc-trace-button--primary:hover:not(:disabled) {
+    background: #155e75;
+    filter: none;
+}

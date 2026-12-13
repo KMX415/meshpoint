@@ -18,6 +18,7 @@ const THEME_FALLBACK = [
     { id: 'dark', label: 'Dark', icon: 'moon' },
     { id: 'high-contrast', label: 'High contrast', icon: 'contrast' },
     { id: 'sunlight', label: 'Sunlight', icon: 'sun' },
+    { id: 'light', label: 'Light', icon: 'sun' },
 ];
 
 class ThemeController {
