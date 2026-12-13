@@ -18,10 +18,10 @@ Credit: javastraat/meshpoint ``52b6caf``.
 from __future__ import annotations
 
 import re
-import time
+import secrets
 
-# Per-process token: hex timestamp, minted at import (= service start).
-BOOT_TOKEN = f"{int(time.time()):x}"
+# Distinguish starts even within one second or before clock synchronization.
+BOOT_TOKEN = secrets.token_hex(8)
 
 # src="..." / href="..." values ending in .js or .css, skipping
 # external URLs (http://, https://, //cdn...). Matches relative

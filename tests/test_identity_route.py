@@ -22,6 +22,7 @@ from src.api.auth.auth_service import AuthService
 from src.api.auth.jwt_session import JwtSessionService
 from src.api.auth.lockout_tracker import LockoutTracker
 from src.api.auth.password_hasher import PasswordHasher
+from src.api.html_assets import BOOT_TOKEN
 from src.api.routes import identity_routes
 from src.config import WebAuthConfig
 from src.models.device_identity import DeviceIdentity
@@ -81,6 +82,8 @@ class TestIdentityEndpoint(unittest.TestCase):
         self.assertEqual(body["device_name"], "MeshpointAlpha")
         self.assertEqual(body["firmware_version"], "0.7.3-test")
         self.assertTrue(body["setup_required"])
+        self.assertEqual(response.headers["X-Meshpoint-Boot"], BOOT_TOKEN)
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
 
     def test_setup_not_required_after_password_set(self) -> None:
         client, _, _ = _build_client(with_password=True)
