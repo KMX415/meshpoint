@@ -507,13 +507,10 @@ BITFIELD_OK_TO_MQTT_MASK = 0x01  # firmware: BITFIELD_OK_TO_MQTT_SHIFT 0
 
 
 def ok_to_mqtt_from_bitfield(bitfield: Any) -> Optional[bool]:
-    """Map Data.bitfield to the sender's MQTT choice; None if absent."""
-    if bitfield is None or isinstance(bitfield, bool):
+    """Only a valid protobuf uint32 can convey the sender's MQTT choice."""
+    if type(bitfield) is not int or not 0 <= bitfield <= 0xFFFFFFFF:
         return None
-    try:
-        return bool(int(bitfield) & BITFIELD_OK_TO_MQTT_MASK)
-    except (TypeError, ValueError):
-        return None
+    return bool(bitfield & BITFIELD_OK_TO_MQTT_MASK)
 
 
 def read_ok_to_mqtt(decrypted: bytes) -> Optional[bool]:

@@ -94,9 +94,9 @@ class TestOkToMqtt(unittest.TestCase):
         pub = MqttPublisher(MqttConfig(enabled=True), "meshpoint", own_node_id=0x40B0AD8E)
         self.assertTrue(pub._passes_safety_gates(_broadcast("40b0ad8e", ok_to_mqtt=None)))
 
-    def test_private_broker_ip_is_exempt(self) -> None:
+    def test_private_broker_ip_requires_consent(self) -> None:
         pub = MqttPublisher(MqttConfig(enabled=True, broker="192.168.1.10"), "meshpoint")
-        self.assertTrue(pub._passes_safety_gates(_broadcast(ok_to_mqtt=False)))
+        self.assertFalse(pub._passes_safety_gates(_broadcast(ok_to_mqtt=False)))
 
     def test_private_hostname_is_not_exempt(self) -> None:
         pub = MqttPublisher(MqttConfig(enabled=True, broker="mqtt.local"), "meshpoint")

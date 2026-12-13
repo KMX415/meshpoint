@@ -3,7 +3,8 @@
 Gate 1: mqtt.enabled must be true (off by default).
 Gate 2: only packets from channels listed in publish_channels are published.
 
-Only broadcasts are eligible, regardless of channel. A separate packet copy
+Only broadcasts are eligible. Other Meshtastic senders must opt in to MQTT
+on every broker, including local brokers. A separate packet copy
 applies location privacy before protobuf, JSON, or Home Assistant output.
 
 Supports dual-protocol publishing (Meshtastic + MeshCore) with optional
@@ -12,7 +13,6 @@ JSON mirror for Home Assistant and Node-RED consumers.
 
 from __future__ import annotations
 
-import ipaddress
 import json
 import logging
 import time
@@ -59,7 +59,6 @@ class MqttPublisher:
     ):
         self._config = config
         self._own_node_id = own_node_id
-        self._broker_is_private = is_private_broker(config.broker)
         self._blocked_opt_out_count = 0
         self._last_opt_out_log_monotonic = None
         self._gateway_id = _resolve_gateway_id(config.gateway_id, device_name)
@@ -285,12 +284,8 @@ class MqttPublisher:
         return True
 
     def _sender_allows_mqtt(self, packet: Packet) -> bool:
-        """Honor the sender's OK-to-MQTT bit like the firmware's MQTT uplink.
-
-        Other nodes' Meshtastic packets need the bit set; a missing bit counts
-        as "no". Our own packets and brokers on a private IP are exempt.
-        """
-        if packet.protocol != Protocol.MESHTASTIC or self._broker_is_private:
+        """Require explicit Meshtastic consent from other nodes on every broker."""
+        if packet.protocol != Protocol.MESHTASTIC:
             return True
         if self._is_own_packet(packet) or packet.ok_to_mqtt is True:
             return True
@@ -496,7 +491,7 @@ class HomeAssistantDiscovery:
             "device": self._device_block(node_id),
             "state_topic": f"meshpoint/{node_id}/telemetry",
             "value_template": "{{ value_json.temperature }}",
-            "unit_of_measurement": "°C",
+            "unit_of_measurement": "Â°C",
             "device_class": "temperature",
         }
         return topic, json.dumps(config)
@@ -542,18 +537,3 @@ def _generate_gateway_id(device_name: str) -> str:
     import hashlib
     digest = hashlib.md5(device_name.lower().encode(), usedforsecurity=False).hexdigest()[:8]  # nosec B324
     return f"!{digest}"
-
-
-# Same ranges as the firmware's isPrivateIpAddress(); only literal IPs count.
-_PRIVATE_BROKER_NETWORKS = tuple(ipaddress.ip_network(n) for n in (
-    "192.168.0.0/16", "172.16.0.0/12", "169.254.0.0/16",
-    "10.0.0.0/8", "127.0.0.1/32", "100.64.0.0/10",
-))
-
-
-def is_private_broker(host: Optional[str]) -> bool:
-    try:
-        address = ipaddress.ip_address((host or "").strip())
-    except ValueError:
-        return False
-    return any(address in network for network in _PRIVATE_BROKER_NETWORKS)

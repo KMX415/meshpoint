@@ -72,11 +72,8 @@ class Packet:
     # Inner application-payload bytes from the decrypted protobuf (the
     # bytes that follow `portnum` in a Meshtastic Data message). Used
     # by the legacy USB-companion relay path that calls
-    # `interface.sendData(payload, portNum=…)`.
+    # `interface.sendData(payload, portNum=â€¦)`.
     raw_app_payload: Optional[bytes] = None
-    # Sender's "OK to MQTT" choice from Data.bitfield. None means unknown:
-    # not decrypted, or sent by firmware that predates the bitfield.
-    ok_to_mqtt: Optional[bool] = None
     # The full original radio frame as captured (16-byte Meshtastic
     # header + encrypted body). Used by the native relay path to
     # re-emit the packet verbatim through the onboard SX1302 with
@@ -97,6 +94,9 @@ class Packet:
     signal: Optional[SignalMetrics] = None
     capture_source: str = "unknown"
     timestamp: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    # Sender's "OK to MQTT" choice from Data.bitfield. None means unknown:
+    # not decrypted, or sent by firmware that predates the bitfield.
+    ok_to_mqtt: Optional[bool] = None
 
     @property
     def hop_count(self) -> int:

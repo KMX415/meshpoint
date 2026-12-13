@@ -113,13 +113,19 @@ local message history.
 Blocked destinations are counted in runtime MQTT status and reported through a
 rate-limited INFO log that does not include message text or node IDs.
 
-Meshtastic packets from other nodes are published only if the sender set
-**OK to MQTT** (`Data.bitfield`), matching the firmware's uplink rule. A missing
-bit counts as not allowed. The Meshpoint's own packets (`transmit.node_id`) and
-brokers on a private IP address (192.168.0.0/16, 172.16.0.0/12, 10.0.0.0/8,
-169.254.0.0/16, 100.64.0.0/10, 127.0.0.1) are exempt; a hostname never counts as
-private. Skipped packets are counted as `blocked_opt_out_count` in runtime MQTT
-status. Published packets carry the bit in `Data.bitfield`.
+Other Meshtastic nodes must explicitly allow MQTT forwarding. Meshpoint checks
+the OK-to-MQTT bit on concentrator, USB and API input. A missing, invalid or
+cleared consent bit blocks protobuf, JSON and Home Assistant output and
+increments `blocked_opt_out_count`. A valid opt-in is preserved in the outgoing
+protobuf. This applies even to private broker addresses because a local broker
+can forward traffic elsewhere.
+
+The configured local node is exempt from the sender check only. Broadcast,
+channel and location safeguards still apply. MeshCore and Meshradar reporting
+are unchanged.
+
+Merlan1 contributed the consent check in [#199](https://github.com/KMX415/meshpoint/pull/199).
+The all-broker policy follows [valolen's AXON implementation](https://github.com/valolen/meshpoint/blob/32172dbf07bc60a6f7089e0b22611666a8d49c56/src/relay/mqtt_publisher.py#L253-L256).
 
 This two-gate approach is informed by active community discussion around
 MQTT privacy in the Meshtastic firmware:
@@ -140,7 +146,7 @@ Your Meshpoint appears on community maps with a unique gateway ID generated
 from your node identity.
 
 **Transport TLS (mqtts):** not implemented yet. The publisher uses plain TCP;
-setting port 8883 does not enable encryption. Configuration → MQTT (v0.7.4+)
+setting port 8883 does not enable encryption. Configuration â†’ MQTT (v0.7.4+)
 covers application settings (credentials, allowlist, JSON mirror, HA) but not
 TLS. Broker TLS is planned for the same release as Meshtastic PKI; see
 `docs/CONFIGURATION.md` (Transport TLS) and `docs/CHANGELOG.md` (Unreleased).
