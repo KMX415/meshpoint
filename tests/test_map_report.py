@@ -117,6 +117,7 @@ class TestCoordinatorMapReport(unittest.IsolatedAsyncioTestCase):
         config.device.latitude = 48.933946
         config.device.longitude = 8.570711
         config.device.altitude = 180
+        config.device.hardware_description = "Custom gateway"
         config.radio.region = "EU_868"
         config.radio.frequency_mhz = 869.525
         config.transmit.node_id = 0x5F8FF3B0
@@ -133,6 +134,7 @@ class TestCoordinatorMapReport(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await coordinator._publish_map_report())
         report = coordinator._mqtt.publish_map_report.call_args.args[0]
         self.assertEqual(report.node_id, 0x5F8FF3B0)
+        self.assertEqual(report.hw_model, 37)
         self.assertEqual(report.region, "EU_868")
         self.assertEqual(report.modem_preset, "LONG_FAST")
         self.assertTrue(report.has_default_channel)

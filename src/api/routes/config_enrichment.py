@@ -9,6 +9,7 @@ from src.capture.meshtasticd_module_preset import (
     module_id_from_preset_filename,
 )
 from src.config import AppConfig
+from src.models.meshtastic_hardware import HW_MODEL_PORTDUINO
 
 
 def _preset_badge(preset_file: str) -> str:
@@ -66,6 +67,8 @@ def enrich_config_payload(
         "cleanup_interval_seconds": storage.cleanup_interval_seconds,
     }
     sources = list(capture.sources or [])
+    if platform == "gateway" and "concentrator" in sources:
+        base["device"]["meshtastic_hw_model"] = HW_MODEL_PORTDUINO
     md = capture.meshtasticd
     preset_file = md.preset or ""
     base["capture"] = {
