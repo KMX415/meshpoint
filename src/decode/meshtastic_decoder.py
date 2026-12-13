@@ -325,7 +325,7 @@ class MeshtasticDecoder:
                bit 4=via_mqtt, bits 5-7=hop_start
         [13]   channel hash
         [14]   next_hop (relay)
-        [15]   relay_node (lowest byte of last relay node's ID; 0 = direct)
+        [15]   relay_node (transmitter marker; zero means unspecified)
 
         Returns None if the header parses but fails a structural-validity
         check (currently only ``hop_limit > hop_start``, which is

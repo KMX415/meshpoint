@@ -12,6 +12,7 @@ import struct
 from typing import Sequence
 
 from src.decode.crypto_service import CryptoService
+from src.transmit.meshtastic_header import transmitter_marker
 
 logger = logging.getLogger(__name__)
 
@@ -504,7 +505,7 @@ class MeshtasticPacketBuilder:
         flags |= (hop_start & 0x07) << 5
 
         header = struct.pack("<III", dest, source_id, packet_id)
-        header += bytes([flags, channel_hash, 0x00, source_id & 0xFF])
+        header += bytes([flags, channel_hash, 0x00, transmitter_marker(source_id)])
         return header
 
 

@@ -1,11 +1,16 @@
-# Meshtastic wire-format corrections
+# Meshtastic transmitter markers
 
-Independent of the SX1301 adapter. This branch is based directly on the recorded upstream main revision and can be reviewed without SX1301, experiment or dashboard code. AI assistance was used. Submitted as [PR #162](https://github.com/KMX415/meshpoint/pull/162).
+Based on [@flynnr2's PR #162](https://github.com/KMX415/meshpoint/pull/162).
 
-- Set radio-header byte 15 to the transmitting node's low ID byte for locally originated packets.
-- Update that byte on a native relay while preserving the original source, destination, packet ID, channel and encrypted body, and decrementing the remaining hop count.
-- Preserve `RouteDiscovery.route_back` when decoding a traceroute reply.
+For both locally generated packets and native relays, byte 15 identifies the
+most recent transmitter. Use the low byte of its node ID, substituting
+`0xFF` when that byte is zero. This matches the firmware's
+[NodeDB helper](https://github.com/meshtastic/firmware/blob/master/src/mesh/NodeDB.h)
+and [Router](https://github.com/meshtastic/firmware/blob/master/src/mesh/Router.cpp).
+The marker alone cannot uniquely identify a node or establish a hop count.
 
-Focused tests check the originated header, relay identity/body invariants and decoded return route. A maximum-size complete-frame regression proves that only the hop-limit bits and transmitter marker change, preserving the next-hop byte, other flags and all payload bytes. Observed transmission does not establish delivery to another receiver. There are no new radio drivers, outgoing traceroute commands, reporting-consent settings, scheduled broadcasts or GNSS features here.
-
-Protocol references: [Meshtastic Router](https://github.com/meshtastic/firmware/blob/develop/src/mesh/Router.cpp) and [RouteDiscovery protobuf](https://github.com/meshtastic/protobufs/blob/master/meshtastic/mesh.proto). Maintainer review and integration are pending.
+A native relay decrements the remaining hop count in byte 12 and replaces
+byte 15. The maximum-size frame test checks that all other bits and bytes
+survive, including the original source, destination, packet ID, next hop,
+channel hash and encrypted payload. The traceroute test also checks that
+the decoder preserves the return route.

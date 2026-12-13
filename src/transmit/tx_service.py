@@ -19,6 +19,7 @@ from typing import Optional
 from src.models.meshtastic_hardware import HW_MODEL_PORTDUINO
 from src.models.packet import Protocol
 from src.transmit.duty_cycle import DutyCycleTracker
+from src.transmit.meshtastic_header import transmitter_marker
 from src.transmit.nodeinfo_exchange import NodeInfoExchanges
 from src.transmit.reply_hop_policy import MeshtasticReplyHopPolicy
 
@@ -960,7 +961,7 @@ class TxService:
         new_flags = (flags & ~0x07) | (hop_limit - 1)
         new_packet = bytearray(raw_radio_bytes)
         new_packet[12] = new_flags
-        new_packet[15] = self.source_node_id & 0xFF
+        new_packet[15] = transmitter_marker(self.source_node_id)
         new_packet_bytes = bytes(new_packet)
 
         tx_pkt = self._build_hal_packet(new_packet_bytes)

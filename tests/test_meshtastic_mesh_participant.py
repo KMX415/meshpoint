@@ -27,6 +27,14 @@ class TestMeshtasticMeshParticipantBuilder(unittest.TestCase):
         self.assertTrue(decoded.decrypted)
         self.assertEqual(decoded.source_id, f"{self.source_id:08x}")
 
+    def test_originated_marker_reserves_zero_and_keeps_full_source_id(self):
+        for source in (0x12345600, 0x123456FF):
+            with self.subTest(source=source):
+                raw = self.builder.build_nodeinfo(source, 123, "Header check", "HDR")
+                self.assertEqual(raw[15], 0xFF)
+                self.assertEqual(int.from_bytes(raw[4:8], "little"), source)
+                self.assertTrue(self.decoder.decode(raw).decrypted)
+
     def test_nodeinfo_includes_public_key(self):
         packet = self.builder.build_nodeinfo(
             source_id=self.source_id,
