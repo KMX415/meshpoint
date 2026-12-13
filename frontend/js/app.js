@@ -572,7 +572,7 @@ function _bootCommandPaletteAndKeymap(router) {
 
     palette.register({
         id: 'theme:cycle',
-        label: 'Cycle theme (dark / high-contrast / sunlight)',
+        label: 'Cycle theme (dark / high-contrast / sunlight / light)',
         group: 'View',
         icon: '◐',
         run: () => {
