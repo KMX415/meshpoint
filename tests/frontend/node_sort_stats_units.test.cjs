@@ -109,3 +109,63 @@ test('stats range values and labels follow live unit changes without fetching', 
     assert.equal(text('ss-direct-unit'), 'm');
     assert.equal(text('ss-mesh-unit'), 'km');
 });
+
+test('local card stays first across filters, ignores old and live echoes, and uses only device data', () => {
+    const f = fixture();
+    f.load('node_cards_sort.js');
+    f.load('node_cards.js');
+    const cards = vm.runInContext('Object.create(NodeCards.prototype)', f.context);
+    let clicked;
+    let click;
+    cards._container = {innerHTML:'', querySelectorAll: selector => selector === '.nc-card'
+        ? [{addEventListener(type, fn) { click = fn; }}] : []};
+    cards._onCardClick = node => { clicked = node; };
+    cards._esc = String;
+    cards._tracerouteEnabled = true;
+    const device = {meshtastic_node_id:'!0000ABCD', long_name:'Local', latitude:0, longitude:2};
+    const remote = {node_id:'1234abcd', long_name:'Remote', latest_hops:1};
+    cards.loadNodes([remote], device);
+    for (const sort of ['name','last_heard','signal','hops','packets']) {
+        cards._sortBy = sort;
+        cards._filter = 'relayed';
+        cards._searchQuery = 'remote';
+        cards._render();
+        const html = cards._container.innerHTML;
+        assert.match(html, /Local node/);
+        assert.ok(html.indexOf('Local node') < html.indexOf('Remote'));
+    }
+    cards.loadNodes([remote, {node_id:'0000abcd', long_name:'Stale', latitude:99}], device);
+    cards.updateFromPacket({source_id:'!ABCD', rssi:-55, decoded_payload:{long_name:'Echo'}});
+    assert.equal(cards._nodes.length, 1);
+    cards._searchQuery = 'missing';
+    cards._render();
+    assert.match(cards._container.innerHTML, /Local node/);
+    assert.doesNotMatch(cards._container.innerHTML, /Stale|Echo|Remote|data-traceroute|favorite-toggle|dBm/);
+    click();
+    assert.equal(clicked.latitude, 0);
+    assert.equal(clicked.has_position, true);
+    cards.loadNodes([], {meshtastic_node_id:'0000abcd', long_name:'Local'});
+    assert.equal(cards._localCard().has_position, false);
+    cards.updateFromPacket({source_id:'0000abcd', protocol:'meshcore'});
+    assert.equal(cards._nodes[0].protocol, 'meshcore');
+    cards.loadNodes([], {meshtastic_node_id:null});
+    assert.equal(cards._localCard(), null);
+});
+
+test('local drawer never fetches stale history or offers self-directed requests', async () => {
+    const f = fixture();
+    f.context.document.createElement = () => ({
+        children: [], appendChild(el) { this.children.push(el); }, addEventListener() {},
+    });
+    f.load('node_drawer.js');
+    const drawer = vm.runInContext('new NodeDrawer("drawer", {isLocal: n => n.node_id === "1234abcd", onTraceroute() {}, canTraceroute: () => true, onNodeInfo() {}, canNodeInfo: () => true})', f.context);
+    const node = {node_id:'1234abcd', protocol:'meshtastic', has_position:true};
+    assert.deepEqual(Array.from(drawer._buildActions(node).children, b => b.textContent), ['View on Map']);
+    assert.equal(drawer._buildActions({...node, has_position:false}).children.length, 0);
+    assert.equal(drawer._buildActions({...node, node_id:'1234abce'}).children.length, 4);
+    drawer._drawer = {classList:{add() {}}};
+    drawer._renderSkeleton = () => {};
+    drawer._renderFull = n => assert.equal(n, node);
+    drawer._fetchDetail = drawer._fetchMetricsHistory = () => assert.fail('remote request for local card');
+    await drawer.open(node);
+});

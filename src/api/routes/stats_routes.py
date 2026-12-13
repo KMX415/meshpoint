@@ -167,21 +167,13 @@ async def _get_first_packet_time() -> str | None:
 async def _get_role_distribution() -> dict[str, int]:
     if not _node_repo:
         return {}
-    rows = await _node_repo._db.fetch_all(
-        "SELECT role, COUNT(*) as cnt FROM nodes "
-        "WHERE role IS NOT NULL GROUP BY role"
-    )
-    return {r["role"]: r["cnt"] for r in rows}
+    return await _node_repo.get_distribution("role")
 
 
 async def _get_hw_model_distribution() -> dict[str, int]:
     if not _node_repo:
         return {}
-    rows = await _node_repo._db.fetch_all(
-        "SELECT hardware_model, COUNT(*) as cnt FROM nodes "
-        "WHERE hardware_model IS NOT NULL GROUP BY hardware_model"
-    )
-    return {r["hardware_model"]: r["cnt"] for r in rows}
+    return await _node_repo.get_distribution("hardware_model")
 
 
 async def _get_best_signal() -> dict:

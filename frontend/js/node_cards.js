@@ -22,7 +22,7 @@ class NodeCards {
         fetch('/api/messages/status').then(r => r.ok ? r.json() : null).then(d => {
             this._tracerouteEnabled = d?.meshtastic?.traceroute_enabled === true;
             this._nodeinfoEnabled = d?.meshtastic?.nodeinfo_exchange_enabled === true;
-            this._localNodeId = String(d?.meshtastic?.node_id || '').replace(/^!/, '').toLowerCase();
+            if (!this._device) this._localNodeId = this._normalizeId(d?.meshtastic?.node_id);
             this._render();
         }).catch(() => {});
         this._searchQuery = '';
@@ -142,16 +142,20 @@ class NodeCards {
         btn.title = on ? 'Showing favorites only (click to clear)' : 'Show only favorited nodes';
     }
 
-    loadNodes(nodes) {
-        this._nodes = nodes;
+    loadNodes(nodes, device) {
+        if (device) {
+            this._device = device;
+            this._localNodeId = this._normalizeId(device.meshtastic_node_id);
+        }
+        this._nodes = nodes.filter(n => !this._isLocal(n));
         if (window.MeshpointRadioViewFilter) {
-            MeshpointRadioViewFilter.noteNodes(nodes);
+            MeshpointRadioViewFilter.noteNodes(this._nodes);
         }
         this._render();
     }
 
     updateFromPacket(packet) {
-        if (!packet.source_id) return;
+        if (!packet.source_id || this._isLocal({node_id: packet.source_id, protocol: packet.protocol})) return;
         const sig = packet.signal || {};
         const sf = sig.spreading_factor ?? packet.spreading_factor;
         const bw = sig.bandwidth_khz ?? packet.bandwidth_khz;
@@ -184,8 +188,19 @@ class NodeCards {
         this._render();
     }
 
+    _localCard() {
+        if (!this._localNodeId || !this._device) return null;
+        const device = this._device;
+        return {
+            node_id: this._localNodeId, protocol: 'meshtastic',
+            long_name: device.long_name || device.device_name, short_name: device.short_name,
+            latitude: device.latitude, longitude: device.longitude, altitude: device.altitude,
+            has_position: device.latitude != null && device.longitude != null,
+        };
+    }
+
     _render() {
-        let working = this._nodes;
+        let working = this._nodes.filter(n => !this._isLocal(n));
         if (this._searchQuery) {
             working = working.filter(n => {
                 const name = (n.long_name || n.short_name || '').toLowerCase();
@@ -195,6 +210,8 @@ class NodeCards {
         }
         working = this._applyFilter(working);
         working = this._applySort(working);
+        const local = this._localCard();
+        if (local) working.unshift(local);
 
         if (working.length === 0) {
             this._container.innerHTML =
@@ -221,10 +238,9 @@ class NodeCards {
                 this._runTraceroute(btn.closest('.nc-card').dataset.nodeId);
             });
         });
-        this._container.querySelectorAll('.nc-card').forEach(el => {
+        this._container.querySelectorAll('.nc-card').forEach((el, index) => {
             el.addEventListener('click', () => {
-                const nodeId = el.dataset.nodeId;
-                const node = this._nodes.find(n => n.node_id === nodeId);
+                const node = working[index];
                 if (node && this._onCardClick) this._onCardClick(node);
             });
         });
@@ -322,7 +338,7 @@ class NodeCards {
             const result = await tx.json();
             if (!tx.ok || !result.success) throw new Error(result.error || result.detail || 'TX failed');
             const requestId = parseInt(result.packet_id, 16);
-            this._localNodeId = norm(result.source_id);
+            const traceSourceId = norm(result.source_id);
             status.textContent = 'Request sent. Waiting for an RF response…';
             while (dialog.open && Date.now() - started < 60000) {
                 const rx = await fetch('/api/packets/by-source/' + encodeURIComponent(norm(destination)) + '?limit=100');
@@ -330,12 +346,12 @@ class NodeCards {
                 const packets = await rx.json();
                 const match = packets.find(p => p.packet_type === 'traceroute' && p.decrypted &&
                     p.capture_source === 'concentrator' && !p.via_mqtt && p.channel_hash === result.channel_hash &&
-                    norm(p.source_id) === norm(destination) && norm(p.destination_id) === norm(this._localNodeId) &&
+                    norm(p.source_id) === norm(destination) && norm(p.destination_id) === traceSourceId &&
                     Number(p.decoded_payload?.request_id) === requestId && Date.parse(p.timestamp) >= started - 5000);
                 if (match && dialog.open) {
                     dialog.close();
                     const names = new Map(this._nodes.map(n => [norm(n.node_id), n.display_name || n.long_name || n.short_name]));
-                    new PacketDetailModal().show(match, {localNodeId:this._localNodeId, elapsedMs:Date.now()-started,
+                    new PacketDetailModal().show(match, {localNodeId:traceSourceId, elapsedMs:Date.now()-started,
                         formatNodeId:id => names.get(norm(id)) || '!' + norm(id),
                         shortNodeId:id => this._nodes.find(n => norm(n.node_id) === norm(id))?.short_name || norm(id).slice(-4)});
                     return;
@@ -437,8 +453,15 @@ class NodeCards {
         }
     }
 
+    _normalizeId(value) {
+        const id = String(value || '').replace(/^!/, '').toLowerCase();
+        if (!/^[0-9a-f]{1,8}$/.test(id) || /^0+$/.test(id) || id === 'ffffffff') return '';
+        return id.padStart(8, '0');
+    }
+
     _isLocal(n) {
-        return !!this._localNodeId && String(n.node_id || '').replace(/^!/, '').toLowerCase() === this._localNodeId;
+        return !!this._localNodeId && (n.protocol || 'meshtastic') === 'meshtastic' &&
+            this._normalizeId(n.node_id) === this._localNodeId;
     }
 
     _applyFilter(nodes) {
@@ -472,18 +495,19 @@ class NodeCards {
         const avatarColor = this._hashColor(n.node_id || '');
         const proto = n.protocol || 'meshtastic';
         const protoBadge = proto === 'meshcore' ? 'MC' : 'MT';
+        const local = this._isLocal(n);
         const heardAt = n.last_heard || n.last_seen;
         const online = this._isOnline(heardAt);
-        const onlineDot = online
+        const onlineDot = local ? '' : online
             ? '<span class="nc-online nc-online--on" title="Heard within 2 hours"></span>'
             : '<span class="nc-online nc-online--off" title="Not heard within 2 hours"></span>';
-        const isFav = !!(window.MeshpointNodeFavorites && window.MeshpointNodeFavorites.has(n.node_id));
+        const isFav = !local && !!(window.MeshpointNodeFavorites && window.MeshpointNodeFavorites.has(n.node_id));
         const favClass = isFav ? ' nc-card__favorite--on' : '';
         const favTitle = isFav ? 'Remove favorite' : 'Add favorite';
         const favGlyph = isFav ? '\u2605' : '\u2606';
 
-        const signal = this._buildSignal(n);
-        const telemetry = this._buildTelemetry(n);
+        const signal = local ? '' : this._buildSignal(n);
+        const telemetry = local ? '' : this._buildTelemetry(n);
         const meta = this._buildMeta(n);
 
         return `<div class="nc-card${isFav ? ' nc-card--fav' : ''}" data-node-id="${this._esc(n.node_id)}">
@@ -491,14 +515,14 @@ class NodeCards {
                 <div class="nc-avatar" style="background:${avatarColor}">${shortLabel}</div>
                 <div class="nc-card__identity">
                     <div class="nc-card__name">${onlineDot} ${name}</div>
-                    <div class="nc-card__heard">${this._timeAgo(heardAt)}</div>
+                    <div class="nc-card__heard">${local ? 'Local node' : this._timeAgo(heardAt)}</div>
                 </div>
-                <button type="button"
+                ${local ? '' : `<button type="button"
                         class="nc-card__favorite${favClass}"
                         data-favorite-toggle
                         aria-label="${favTitle}"
                         aria-pressed="${isFav ? 'true' : 'false'}"
-                        title="${favTitle}">${favGlyph}</button>
+                        title="${favTitle}">${favGlyph}</button>`}
                 <span class="nc-proto nc-proto--${proto}">${protoBadge}</span>
             </div>
             ${signal}
