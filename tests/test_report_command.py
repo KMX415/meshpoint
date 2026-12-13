@@ -3,13 +3,40 @@
 from __future__ import annotations
 
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 
 from src.cli.report_command import (
+    ReportData,
     _bar,
     _fmt_rssi,
     _fmt_temp,
     _fmt_uptime,
+    _render_report,
 )
+
+
+class TestCpuReport(unittest.TestCase):
+    def render(self, metrics):
+        output = StringIO()
+        with redirect_stdout(output):
+            _render_report(ReportData(metrics=metrics))
+        return output.getvalue()
+
+    def test_unavailable_cpu_keeps_other_health_checks(self):
+        for sample in ({"cpu_percent": None}, {}):
+            with self.subTest(sample=sample):
+                report = self.render({**sample, "memory_percent": 90})
+                self.assertRegex(report, r"CPU: +N/A\n")
+                self.assertNotIn("CPU usage high", report)
+                self.assertIn("Memory usage high", report)
+
+    def test_valid_cpu_preserves_idle_and_high_usage_threshold(self):
+        for cpu, warning in ((0.0, False), (85.0, False), (90.0, True)):
+            with self.subTest(cpu=cpu):
+                report = self.render({"cpu_percent": cpu})
+                self.assertRegex(report, rf"CPU: +{cpu}% ")
+                self.assertEqual("CPU usage high" in report, warning)
 
 
 class TestFmtUptime(unittest.TestCase):
