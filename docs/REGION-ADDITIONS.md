@@ -23,9 +23,15 @@ in the dashboard. A different channel name can select a different auto slot.
 In YAML, radio.frequency_mhz wins. Otherwise radio.slot selects a 1-based
 slot; zero or absent derives a slot from meshtastic.primary_channel_name
 (default LongFast). These additions require 125/250/500 kHz gateway bandwidth
-and the entire channel inside the band. SX1302 plans support SF7-SF12 with
-at most two nearby 125 kHz receivers; out-of-band receivers are disabled.
-This does not incorporate #164's mapping work.
+and the entire channel inside the band. The SX1302 service channel supports SF7-SF12.
+
+In legacy mode, these four regions use up to two nearby 125 kHz listeners.
+The planner disables any listener that extends outside the band. In explicit
+mode, the [additional receive planner](ADDITIONAL-RECEIVE.md) from #164
+(merged into `feat/v0.8.1` via #189) replaces those listeners with up to
+eight configured 125 kHz networks. Each must fit the regional band, and the
+enabled frequencies must fit the available RF chains. These listeners are
+receive-only and cannot trigger replies or relays on the main channel.
 
 Software coverage does not establish hardware or regulatory approval. Use
 an RF front end and antenna suitable for the band. No power-table changes,
@@ -45,9 +51,25 @@ receive polling for three seconds per case and never called transmit.
 Original configuration and code were unchanged; the normal service and
 HTTP dashboard were verified restored afterward.
 
-This establishes HAL startup compatibility on that unit, not packet reception,
-TX delivery, power calibration, multi-SF reliability, endurance or coverage
-across different board variants. Controlled RF packet testing remains pending.
+### Live packet checks
+
+- On the [earlier candidate](https://github.com/KMX415/meshpoint/issues/173#issuecomment-7269036093),
+  MY_919 LongFast delivered 2/2 packets in each direction. Public MediumFast
+  delivered 9/20 across the normal service and isolated tests.
+- On candidate `52f93274`, the USB receiver decoded 4/4 MediumFast packets
+  on MY_919 slot 9 and 2/4 on US slot 77. RC delivered 8/8 on US slot 77
+  across the two comparison runs. Both slots use 921.125 MHz.
+- The [larger comparison](https://github.com/KMX415/meshpoint/pull/213)
+  used **US slot 77 on both builds** with synthetic private-channel traffic.
+  The USB receiver decoded 30/32 packets from `52f93274` and 28/32 from RC
+  `4b9218a6`. All six misses occurred consecutively across a build change.
+  Both devices' original settings were verified after testing.
+
+One gateway and one USB receiver without independent RF capture cannot
+establish where packets were lost. JP, TW and TH have startup checks only
+on hardware. Power calibration, multi-SF reliability, endurance and other
+board variants remain unverified.
+
 Software tests cover slot edges, frequency overrides, API rejection before
 mutation, native TX power guards and unchanged legacy-region behavior.
 
