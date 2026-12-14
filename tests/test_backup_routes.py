@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import hashlib
+import asyncio
+import threading
+from collections import namedtuple
 import io
 import tarfile
 import tempfile
@@ -84,6 +87,24 @@ class TestBackupRoutes(unittest.TestCase):
         body = response.json()
         self.assertEqual(body["device_id"], "route-test-id")
         self.assertIn("config/local.yaml", body["includes"][0])
+
+    def test_status_filesystem_work_runs_off_event_loop(self) -> None:
+        async def check():
+            loop_thread = threading.get_ident()
+            def disk_usage(path):
+                self.assertNotEqual(threading.get_ident(), loop_thread)
+                return namedtuple("usage", "total used free")(100, 95, 5)
+            def estimate(config):
+                self.assertNotEqual(threading.get_ident(), loop_thread)
+                self.assertIs(config, self.config)
+                return 123
+            with mock.patch.object(backup_routes.shutil, "disk_usage", side_effect=disk_usage), \
+                    mock.patch.object(backup_routes, "_estimate_backup_bytes", side_effect=estimate):
+                result = await backup_routes.backup_status()
+            self.assertEqual(result["estimated_bytes"], 123)
+            self.assertEqual(result["disk_percent"], 95)
+            self.assertTrue(result["suggest_backup"])
+        asyncio.run(check())
 
     def test_download_returns_attachment(self) -> None:
         self.client.cookies.set("meshpoint_session", self.admin_token)

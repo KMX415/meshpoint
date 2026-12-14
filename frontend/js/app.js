@@ -40,7 +40,10 @@ document.addEventListener('DOMContentLoaded', async () => {
         return;
     }
     window.installViewerAccess(identity);
-    const pluginPages = await window.loadPluginPages(identity);
+    const [displayState, pluginPages] = await Promise.all([
+        window.MeshpointDisplayUnits?.loadDevicePrefs?.() ?? 'error',
+        window.loadPluginPages(identity),
+    ]);
 
     const router = new Router({
         defaultRoute: 'dashboard',
@@ -144,7 +147,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     _bootTerminalPanel(router);
     _bootUpdatePanel(router);
     _bootConfigurationPanel(router);
-    _bootDangerousPanel(router);
+    _bootDangerousPanel(router, displayState);
     const pluginsRoot = document.getElementById('settings-plugins-panel');
     if (pluginsRoot && window.PluginsPanelController) {
         const plugins = new window.PluginsPanelController(pluginsRoot);
@@ -166,6 +169,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const packetFeed = new SimplePacketFeed('packet-tbody');
 
     const nodeDrawer = new NodeDrawer('node-drawer', {
+        isLocal: node => nodeCards._isLocal(node),
         onSendMessage: (node) => _openMessagingForNode(node),
         canNodeInfo: (node) => !window.meshpointReadOnly && nodeCards._nodeinfoEnabled && !nodeCards._isLocal(node),
         onNodeInfo: (node) => nodeCards._runNodeInfo(node.node_id),
@@ -181,7 +185,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             };
         },
         onViewOnMap: (node) => {
-            if (node.latitude && node.longitude) {
+            if (node.latitude != null && node.longitude != null) {
                 nodeMap.centerOn(node.latitude, node.longitude);
             }
         },
@@ -240,12 +244,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 });
 
-function _bootDangerousPanel(router) {
+function _bootDangerousPanel(router, displayState) {
     const root = document.getElementById('settings-dangerous-panel');
     if (!root || !window.DangerousPanelController) return;
     const prefsRoot = document.getElementById('meshpoint-display-prefs');
     if (prefsRoot && window.MeshpointDisplayForm) {
-        new window.MeshpointDisplayForm(prefsRoot);
+        new window.MeshpointDisplayForm(prefsRoot, displayState);
     }
     const backupRoot = document.getElementById('meshpoint-backup-restore');
     let backupCard = null;
@@ -364,7 +368,7 @@ async function _loadInitial(nodeMap, nodeList, packetFeed) {
 
         const nodes = nodesData.nodes || nodesData || [];
         nodeMap.loadNodes(nodes, device);
-        nodeList.loadNodes(nodes);
+        nodeList.loadNodes(nodes, device);
         packetFeed.loadNodes(nodes);
 
         const packets = packetsData.packets || packetsData || [];
@@ -390,7 +394,7 @@ async function _refreshData(nodeMap, nodeList, packetFeed) {
         const nodes = data.nodes || data || [];
         const device = deviceRes.ok ? await deviceRes.json() : undefined;
         nodeMap.loadNodes(nodes, device);
-        nodeList.loadNodes(nodes);
+        nodeList.loadNodes(nodes, device);
         packetFeed.loadNodes(nodes);
     } catch (e) {
         console.error('Refresh failed:', e);
@@ -568,7 +572,7 @@ function _bootCommandPaletteAndKeymap(router) {
 
     palette.register({
         id: 'theme:cycle',
-        label: 'Cycle theme (dark / high-contrast / sunlight)',
+        label: 'Cycle theme (dark / high-contrast / sunlight / light)',
         group: 'View',
         icon: '◐',
         run: () => {

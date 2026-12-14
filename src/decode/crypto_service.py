@@ -6,6 +6,7 @@ import struct
 
 from Crypto.Cipher import AES  # nosec B413 -- pycryptodome, not deprecated pyCrypto
 
+from src.meshcore_keys import companion_secret
 from src.decode.pki_crypto import (
     PKC_OVERHEAD,
     decrypt_pki_payload,
@@ -27,6 +28,7 @@ class CryptoService:
     """AES-CTR encryption/decryption for Meshtastic and Meshcore packets."""
 
     def __init__(self, default_key_b64: str = MESHTASTIC_DEFAULT_KEY_B64):
+        self.primary_channel_name = "LongFast"
         self._keys: dict[str, bytes | None] = {}
         self._meshcore_keys: dict[str, bytes] = {}
         self._private_key: bytes | None = None
@@ -58,7 +60,13 @@ class CryptoService:
         return base64.b64decode("".join(value.split()), validate=True)
 
     def add_meshcore_channel_key(self, name: str, key_hex: str) -> None:
-        self._meshcore_keys[name] = self._expand_key(bytes.fromhex(key_hex))
+        raw = companion_secret(name, key_hex)
+        if raw is None:
+            # MeshCore keys sit after every Meshtastic slot, so skipping shifts nothing.
+            self._meshcore_keys.pop(name, None)
+            logger.warning("MeshCore channel %r unavailable: correct its hex key in Channels", name)
+            return
+        self._meshcore_keys[name] = raw
 
     def clear_channel_keys(self) -> None:
         """Drop all non-default channel keys."""
@@ -180,6 +188,11 @@ class CryptoService:
             and dest_id != 0xFFFFFFFF
             and payload_len > PKC_OVERHEAD
         )
+
+    def meshtastic_rx_slots(self) -> list[tuple[str, bytes | None]]:
+        """Preserve disabled slots without trying MeshCore secrets as Meshtastic keys."""
+        primary = (self.primary_channel_name or "LongFast").strip() or "LongFast"
+        return [(primary, self._default_key), *self._keys.items()]
 
     def get_all_keys(self) -> list[bytes | None]:
         """Ordered key slots for RX. None reserves an unavailable channel index."""

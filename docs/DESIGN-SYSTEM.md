@@ -425,7 +425,14 @@ example for several of these.
 8. **Do not introduce a new color palette to "match a screenshot"
    from another product.** Meshpoint's identity is the cool
    cyan/green palette over deep navy. Warm amber/teal palettes,
-   "hacker green" palettes, light-mode skins, etc. are out of scope.
+   "hacker green" palettes, etc. are out of scope for unrelated feature work.
+   The built-in Light / Day theme requested in #75 and proposed in #197 is
+   an explicit accessibility exception. Keep dark as the default and preserve
+   the existing dark, high-contrast and sunlight themes. Light-theme overrides
+   must be scoped to `html[data-theme="light"]` and reuse the canonical tokens.
+   Shared components, including dialogs and form controls, must read those
+   tokens rather than hardcode a dark palette. Verify contrast, keyboard focus,
+   interaction states and narrow layouts in each supported theme.
 
 ---
 

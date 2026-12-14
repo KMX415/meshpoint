@@ -16,10 +16,14 @@ import time
 from dataclasses import dataclass
 from typing import Optional
 
+from src.models.meshtastic_hardware import HW_MODEL_PORTDUINO
 from src.models.packet import Protocol
 from src.transmit.duty_cycle import DutyCycleTracker
+from src.transmit.meshtastic_header import transmitter_marker
 from src.transmit.nodeinfo_exchange import NodeInfoExchanges
 from src.transmit.reply_hop_policy import MeshtasticReplyHopPolicy
+
+from src.radio.receive_policy import guarded_reply, permits_packet_tx, trigger_packet
 
 logger = logging.getLogger(__name__)
 
@@ -30,7 +34,6 @@ RESERVED_NODE_IDS: frozenset[int] = frozenset({0x00000000, 0xFFFFFFFF})
 
 PORTNUM_NODEINFO = 4
 HW_MODEL_PRIVATE_HW = 255
-HW_MODEL_PORTDUINO = 37
 DEFAULT_HOP_LIMIT = 3
 
 PRESET_DISPLAY_NAMES: dict[tuple[int, int], str] = {
@@ -239,6 +242,7 @@ class TxService:
             return SendResult(False, packet_id=f"{packet_id:08x}", error="NodeInfo build failed")
         return await self._send_built_packet(frame, packet_id, label="NodeInfo exchange")
 
+    @guarded_reply
     async def reply_nodeinfo(self, packet) -> None:
         tracker = self.nodeinfo_exchanges
         data = packet.decoded_payload or {}
@@ -272,7 +276,7 @@ class TxService:
         self,
         long_name: str,
         short_name: str,
-        hw_model: int = HW_MODEL_PRIVATE_HW,
+        hw_model: int = HW_MODEL_PORTDUINO,
     ) -> SendResult:
         """Broadcast a Meshtastic NodeInfo packet announcing this Meshpoint.
 
@@ -523,6 +527,7 @@ class TxService:
             error=self._native_send_error(result_code),
         )
 
+    @guarded_reply
     async def send_routing_ack(self, original) -> SendResult:
         """Reply with a Meshtastic routing ACK to an inbound DM."""
         if not self.meshtastic_enabled:
@@ -610,6 +615,7 @@ class TxService:
             return SendResult(success=False, protocol="meshtastic", error="Traceroute build failed")
         return await self._send_built_packet(packet_bytes, packet_id, label="traceroute request")
 
+    @guarded_reply
     async def send_traceroute_reply(self, original) -> SendResult:
         """Reply to a traceroute probe addressed to this node."""
         if not self.meshtastic_enabled:
@@ -713,6 +719,7 @@ class TxService:
 
         return await self._send_built_packet(packet_bytes, packet_id, label="telemetry")
 
+    @guarded_reply
     async def send_telemetry_reply(self, original) -> SendResult:
         """Reply to an inbound telemetry request addressed to this node."""
         if not self.meshtastic_enabled:
@@ -847,32 +854,41 @@ class TxService:
     @staticmethod
     def _native_send_error(code: int) -> str:
         if code == -3:
+            return "Receive provenance is stale or receive-only"
+        if code == -4:
             return "Configured TX power exceeds the selected region ceiling"
         if code == -2:
             return "Duty cycle limit reached"
         return f"Native transmission failed or did not complete (HAL code {code})"
 
-    async def _send_native(self, packet, airtime_ms: int) -> int:
+    async def _send_native(self, packet, airtime_ms: int, *, trigger=None) -> int:
+        trigger = trigger if trigger is not None else trigger_packet.get()
         async def transmit():
             async with self._native_tx_lock:
-                from src.radio.additional_regions import validate_tx_power
-                if self._radio_config:
+                if trigger is not None and not permits_packet_tx(trigger, self._radio_config):
+                    return -3
+                from src.radio.additional_regions import POWER_CEILINGS_DBM, validate_tx_power
+                if self._radio_config and self._radio_config.region in POWER_CEILINGS_DBM:
                     try:
                         validate_tx_power(self._radio_config.region, packet.rf_power)
                     except ValueError as exc:
                         logger.warning("Native TX rejected: %s", exc)
-                        return -3
+                        return -4
                 # Recheck after queueing: another sender may consume the budget.
                 if self._duty and not self._duty.check_budget(airtime_ms):
                     return -2
                 try:
-                    code = await asyncio.to_thread(self._wrapper.send, packet)
+                    def send_if_current():
+                        if trigger is not None and not permits_packet_tx(trigger, self._radio_config):
+                            return -3
+                        return self._wrapper.send(packet)
+                    code = await asyncio.to_thread(send_if_current)
                 except Exception:
                     logger.exception("Native send failed")
                     code = -1
                 # Failed completion can still have occupied airtime. Reserve it
                 # conservatively; a retry must not reset the duty-cycle budget.
-                if self._duty:
+                if self._duty and code != -3:
                     self._duty.record_tx(airtime_ms)
                 return code
 
@@ -915,7 +931,7 @@ class TxService:
         )
 
     async def send_raw_relay(
-        self, raw_radio_bytes: bytes
+        self, raw_radio_bytes: bytes, *, original=None
     ) -> SendResult:
         """Forward a Meshtastic frame with one fewer hop remaining.
 
@@ -926,6 +942,8 @@ class TxService:
         replaces the legacy USB-companion ``MeshtasticTransmitter``
         path which had to rewrite the source identity.
         """
+        if original is None or not permits_packet_tx(original, self._radio_config):
+            return SendResult(success=False, protocol="meshtastic", error="Receive provenance required")
         if not self.meshtastic_enabled:
             return SendResult(
                 success=False,
@@ -952,7 +970,7 @@ class TxService:
         new_flags = (flags & ~0x07) | (hop_limit - 1)
         new_packet = bytearray(raw_radio_bytes)
         new_packet[12] = new_flags
-        new_packet[15] = self.source_node_id & 0xFF
+        new_packet[15] = transmitter_marker(self.source_node_id)
         new_packet_bytes = bytes(new_packet)
 
         tx_pkt = self._build_hal_packet(new_packet_bytes)
@@ -971,7 +989,7 @@ class TxService:
             hop_limit, hop_limit - 1, len(new_packet_bytes), airtime_ms,
         )
 
-        result_code = await self._send_native(tx_pkt, airtime_ms)
+        result_code = await self._send_native(tx_pkt, airtime_ms, trigger=original)
         if result_code == 0:
             return SendResult(
                 success=True,

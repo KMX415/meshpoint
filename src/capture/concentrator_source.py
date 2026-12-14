@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from copy import deepcopy
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, AsyncIterator, Optional
 
@@ -17,6 +18,8 @@ from src.hal.concentrator_config import ConcentratorChannelPlan
 from src.hal.sx1302_wrapper import BW_MAP, SX1302Wrapper
 from src.models.packet import Protocol, RawCapture
 from src.models.signal import SignalMetrics
+from src.radio.additional_receive import build_receive_plan, preview_receive
+from src.radio.receive_policy import ReceiveEpoch, ReceiveOrigin
 
 if TYPE_CHECKING:
     from src.config import RadioConfig
@@ -39,6 +42,7 @@ class ConcentratorCaptureSource(CaptureSource):
         syncword: int = 0x2B,
         radio_config: Optional[RadioConfig] = None,
         sx1261_spi_path: str = "",
+        additional_receive: dict | None = None,
     ):
         self._wrapper = SX1302Wrapper(
             lib_path=lib_path,
@@ -48,6 +52,22 @@ class ConcentratorCaptureSource(CaptureSource):
         self._channel_plan = self._resolve_channel_plan(
             channel_plan, radio_config
         )
+        self._tx_gain_lut: list[dict] | None = None
+        self._receive_rows = []
+        self._receive_revision = "legacy"
+        self._receive_error = None
+        self._receive_counts = {}
+        self._receive_epoch = ReceiveEpoch(active=False)
+        self._explicit_receive = bool(additional_receive and additional_receive.get("mode") == "explicit")
+        self._fallback_plan = deepcopy(self._channel_plan)
+        self._fallback_plan.multi_sf_channels = []
+        if radio_config is not None:
+            try:
+                self._channel_plan, self._receive_rows = build_receive_plan(radio_config, additional_receive)
+                self._receive_revision = preview_receive(radio_config, additional_receive)["revision"]
+            except ValueError as exc:
+                self._channel_plan = self._fallback_plan
+                self._receive_error = str(exc)
         self._poll_interval = poll_interval_ms / 1000.0
         self._syncword = syncword
         self._running = False
@@ -83,7 +103,55 @@ class ConcentratorCaptureSource(CaptureSource):
         """(crc_bad_total, no_crc_total) since concentrator start."""
         return self._wrapper.crc_bad_count, self._wrapper.no_crc_count
 
+    def receive_status(self):
+        return {"running": self._running, "revision": self._receive_revision,
+                "error": self._receive_error,
+                "listeners": [{**row, **self._receive_counts.get(row["id"], {"packets": 0, "last_received": None})}
+                              for row in self._receive_rows],
+                "main": self._channel_plan.to_hal_config().get("single_sf")}
+
+    def _receive_origin(self, pkt, signal):
+        role, network = "unknown", "unknown"
+        main = self._channel_plan.single_sf_channel
+        if (pkt.if_chain == 8 and main and main.enabled
+                and pkt.frequency_hz == main.frequency_hz
+                and signal.bandwidth_khz == main.bandwidth_khz
+                and signal.spreading_factor == main.spreading_factor):
+            role, network = "main", "main"
+        else:
+            for row in self._receive_rows:
+                if (pkt.if_chain == row["if_chain"] and pkt.frequency_hz == row["frequency_hz"]
+                        and signal.bandwidth_khz == 125):
+                    role, network = "receive_only", row["id"]
+                    count = self._receive_counts.setdefault(network, {"packets": 0})
+                    count["packets"] += 1
+                    count["last_received"] = datetime.now(timezone.utc).isoformat()
+                    break
+        return ReceiveOrigin(network, role, self._receive_revision, self._receive_epoch,
+                             (main.frequency_hz, main.bandwidth_khz, main.spreading_factor, self._syncword)
+                             if main else None)
+
+    def set_tx_gain_lut(self, entries: list[dict]) -> None:
+        """Apply TX gain during normal startup, including restarts and fallback."""
+        self._tx_gain_lut = deepcopy(entries)
+
     async def start(self) -> None:
+        self._receive_epoch.active = False
+        try:
+            await self._start_plan()
+        except Exception:
+            if not self._explicit_receive:
+                raise
+            self._wrapper.stop()
+            self._channel_plan = deepcopy(self._fallback_plan)
+            self._receive_rows = []
+            self._receive_error = "Additional receive startup failed; running main channel only"
+            logger.exception(self._receive_error)
+            await self._start_plan()
+        self._receive_epoch = ReceiveEpoch()
+
+    async def _start_plan(self) -> None:
+        self._channel_plan.validate_rf_mapping()
         self._wrapper.load()
 
         late_reset = os.environ.get("CONCENTRATOR_LATE_RESET", "0") == "1"
@@ -92,6 +160,12 @@ class ConcentratorCaptureSource(CaptureSource):
             self._wrapper.reset()
 
         self._wrapper.configure(self._channel_plan)
+        if self._tx_gain_lut is not None:
+            self._wrapper.configure_tx_gain(0, self._tx_gain_lut)
+            logger.info(
+                "TX gain LUT configured: %d entries on RF chain 0",
+                len(self._tx_gain_lut),
+            )
 
         if late_reset:
             # Perform reset as late as possible, right before lgw_start().
@@ -111,12 +185,14 @@ class ConcentratorCaptureSource(CaptureSource):
     async def stop(self) -> None:
         async with self._restart_lock:
             self._running = False
+            self._receive_epoch.active = False
             self._wrapper.stop()
             logger.info("Concentrator capture stopped")
 
     async def restart_pipeline(self) -> None:
         """Stop RX, reset the SX1302, and restart without restarting meshpoint."""
         async with self._restart_lock:
+            self._receive_epoch.active = False
             self._restarting = True
             self._running = False
             try:
@@ -163,6 +239,8 @@ class ConcentratorCaptureSource(CaptureSource):
                     capture_source="concentrator",
                     timestamp=datetime.now(timezone.utc),
                     protocol_hint=Protocol.MESHTASTIC,
+                    if_chain=pkt.if_chain,
+                    receive_origin=self._receive_origin(pkt, signal),
                 )
 
             await asyncio.sleep(self._poll_interval)

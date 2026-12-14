@@ -27,4 +27,3 @@ for (const [region, low, high] of [['MY_919',919,924],['JP',920.5,923.5],['TW',9
         }
     });
 }
-

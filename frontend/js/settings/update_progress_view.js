@@ -225,6 +225,26 @@ class UpdateProgressView {
         }
     }
 
+    async _probeService() {
+        const response = await fetch('/api/identity', {
+            credentials: 'same-origin',
+            cache: 'no-store',
+            signal: AbortSignal.timeout(5000),
+        });
+        if (!response.ok) throw new Error('Service unavailable');
+        return response.headers.get('X-Meshpoint-Boot');
+    }
+
+    async rememberServiceBoot() {
+        // Capture the running service, even if this tab predates its last restart.
+        this._previousBoot = null;
+        try {
+            this._previousBoot = await this._probeService();
+        } catch (_e) {
+            // A failed preflight must not prevent an update.
+        }
+    }
+
     async waitForServiceRecovery({ timeoutMs = 180000, intervalMs = 2000 } = {}) {
         if (!this.root) return false;
         this.root.dataset.state = 'reconnecting';
@@ -236,11 +256,10 @@ class UpdateProgressView {
         const deadline = Date.now() + timeoutMs;
         while (Date.now() < deadline) {
             try {
-                const response = await fetch('/api/identity', {
-                    credentials: 'same-origin',
-                    cache: 'no-store',
-                });
-                if (response.ok) {
+                // The detached installer can leave the old process online for minutes.
+                // Older releases have no boot header, including rollback targets.
+                const boot = await this._probeService();
+                if (!this._previousBoot || boot !== this._previousBoot) {
                     this.root.dataset.state = 'online';
                     if (hint) {
                         hint.textContent = 'Dashboard is back online. Reloading to pick up the new version.';

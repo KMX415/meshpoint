@@ -46,6 +46,13 @@ class TestBackupArchiveBuilder(unittest.TestCase):
             device_id="test-device-001",
             device_name="Lab Meshpoint",
         )
+        # Excluded trees and files never enter the archive, but nested names do.
+        (self.data_dir / "pre-restore-stash-old").mkdir()
+        (self.data_dir / "pre-restore-stash-old" / "secret").write_text("excluded")
+        (self.data_dir / "backup-staging-file").write_text("excluded")
+        nested = self.data_dir / "plugin" / "backup-staging"
+        nested.mkdir(parents=True)
+        (nested / "keep").write_text("included")
         result = builder.build()
         try:
             with tarfile.open(result.archive_path, "r:gz") as tar:
@@ -63,6 +70,9 @@ class TestBackupArchiveBuilder(unittest.TestCase):
                 self.assertIn("config/local.yaml", paths)
                 self.assertIn("data/concentrator.db", paths)
                 self.assertIn("data/keys.yaml", paths)
+                self.assertIn("data/plugin/backup-staging/keep", paths)
+                self.assertNotIn("data/pre-restore-stash-old/secret", paths)
+                self.assertNotIn("data/backup-staging-file", paths)
         finally:
             try:
                 result.archive_path.unlink(missing_ok=True)

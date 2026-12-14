@@ -10,13 +10,14 @@ import asyncio
 import logging
 from typing import Any, Callable, Optional
 
+from src.meshcore_keys import companion_secret
+
 logger = logging.getLogger(__name__)
 
 # Slot 0 = Public (firmware default). User keys use slots 1..N.
 MESHCORE_PUBLIC_SLOT_INDEX = 0
 MESHCORE_MAX_DEVICE_SLOTS = 8
 MESHCORE_MAX_USER_CHANNELS = MESHCORE_MAX_DEVICE_SLOTS - 1
-
 
 
 class MeshcoreChannelSync:
@@ -30,14 +31,20 @@ class MeshcoreChannelSync:
         self._mc = meshcore
         self._post_command = post_command
 
-    async def sync(self, channel_keys: dict) -> None:
+    async def sync(
+        self, channel_keys: dict, *, verify: bool = False, clear_extras: bool = True,
+    ) -> frozenset[int]:
         """Probe device slots, then set or clear user slots as needed."""
         try:
             from meshcore import EventType
         except ImportError:
             logger.warning("sync_channels: meshcore library unavailable")
-            return
+            if verify:
+                raise RuntimeError("MeshCore library unavailable")
+            return frozenset()
 
+        if verify and len(channel_keys) > MESHCORE_MAX_USER_CHANNELS:
+            raise ValueError("Too many MeshCore channels")
         max_slots = MESHCORE_MAX_DEVICE_SLOTS
         device_slots = await self._probe_slots(EventType, max_slots)
         desired = list(channel_keys.items())
@@ -49,12 +56,23 @@ class MeshcoreChannelSync:
             )
             desired = desired[:MESHCORE_MAX_USER_CHANNELS]
 
-        await self._write_desired(desired, device_slots)
-        await self._clear_extras(1 + len(desired), max_slots, device_slots)
+        failed = await self._write_desired(desired, device_slots, EventType)
+        if clear_extras:
+            await self._clear_extras(1 + len(desired), max_slots, device_slots)
+
+        # A successful command alone cannot prove the companion changed keys.
+        if verify:
+            verified = await self.verify(channel_keys)
+            if failed:
+                raise RuntimeError("MeshCore channel write failed")
+        else:
+            readback = await self._probe_slots(EventType, 1 + len(desired)) if desired else {}
+            verified = self._matching_slots(desired, readback) - failed
 
         if self._post_command:
             await self._post_command()
         logger.info("sync_channels: done (%d configured)", len(desired))
+        return verified
 
     async def _probe_slots(
         self, event_type_cls: Any, max_slots: int
@@ -76,16 +94,27 @@ class MeshcoreChannelSync:
                     "sync_channels: error reading slot %d", i
                 )
                 break
-            if result.type == event_type_cls.ERROR:
+            if result is None or result.type == event_type_cls.ERROR:
                 break
-            payload = result.payload
-            device_slots[i] = (
-                payload.get("channel_name", ""),
-                payload.get("channel_secret", b""),
-            )
+            payload = getattr(result, "payload", None)
+            if not isinstance(payload, dict) or payload.get("channel_idx", i) != i:
+                break
+            name, secret = payload.get("channel_name"), payload.get("channel_secret")
+            if not isinstance(name, str) or not isinstance(secret, (bytes, bytearray)) or len(secret) != 16:
+                break
+            device_slots[i] = (name, bytes(secret))
         return device_slots
 
-    async def verify(self, channel_keys: dict) -> None:
+    @staticmethod
+    def _matching_slots(desired, slots) -> frozenset[int]:
+        verified = set()
+        for index, (name, key) in enumerate(desired, start=1):
+            secret = companion_secret(name, key)
+            if secret is not None and slots.get(index) == (name, secret):
+                verified.add(index)
+        return frozenset(verified)
+
+    async def verify(self, channel_keys: dict) -> frozenset[int]:
         """Require readback of every configured and cleared slot before a UI save succeeds."""
         from meshcore import EventType
 
@@ -93,37 +122,36 @@ class MeshcoreChannelSync:
         if len(channel_keys) > MESHCORE_MAX_USER_CHANNELS:
             raise ValueError('Too many MeshCore channels')
         desired = list(channel_keys.items())
+        verified = self._matching_slots(desired, slots)
         for index in range(1, MESHCORE_MAX_DEVICE_SLOTS):
             if index not in slots:
                 raise RuntimeError('MeshCore channel readback incomplete')
             name, secret = slots[index]
             if index <= len(desired):
-                expected_name, expected_key = desired[index - 1]
-                if name != expected_name or secret != bytes.fromhex(expected_key):
+                if index not in verified:
                     raise RuntimeError('MeshCore channel readback did not match')
-            elif name:
+            elif name or any(secret):
                 raise RuntimeError('MeshCore channel deletion did not persist')
+        return verified
 
     async def _write_desired(
         self,
         desired: list[tuple[str, str]],
         device_slots: dict[int, tuple[str, bytes]],
-    ) -> None:
+        event_type_cls: Any,
+    ) -> set[int]:
+        failed = set()
         for user_idx, (name, key_hex) in enumerate(desired):
             slot = user_idx + 1
-            try:
-                secret = bytes.fromhex(key_hex)
-            except ValueError:
+            secret = companion_secret(name, key_hex)
+            if secret is None:
+                # Clear rather than skip so the slot cannot keep an older secret.
                 logger.warning(
-                    "sync_channels: invalid hex key for '%s', skipping",
+                    "sync_channels: '%s' needs a 32-character hex key, clearing slot %d",
                     name,
+                    slot,
                 )
-                continue
-            if len(secret) != 16:
-                logger.warning(
-                    "sync_channels: key for '%s' must be 16 bytes, skipping",
-                    name,
-                )
+                await self._clear_invalid_slot(slot, device_slots)
                 continue
             dev_name, dev_secret = device_slots.get(slot, ("", b""))
             if dev_name == name and dev_secret == secret:
@@ -134,17 +162,34 @@ class MeshcoreChannelSync:
                 )
                 continue
             try:
-                await asyncio.wait_for(
+                reply = await asyncio.wait_for(
                     self._mc.commands.set_channel(slot, name, secret),
                     timeout=5.0,
                 )
+                if reply is None or reply.type == event_type_cls.ERROR:
+                    failed.add(slot)
+                    logger.warning("sync_channels: companion rejected slot %d", slot)
+                    continue
                 logger.info("sync_channels: set slot %d → %s", slot, name)
             except Exception:
-                logger.exception(
-                    "sync_channels: failed to set slot %d (%s)",
-                    slot,
-                    name,
-                )
+                failed.add(slot)
+                logger.warning("sync_channels: failed to set slot %d", slot)
+        return failed
+
+    async def _clear_invalid_slot(
+        self, slot: int, device_slots: dict[int, tuple[str, bytes]]
+    ) -> None:
+        dev = device_slots.get(slot)
+        if dev is not None and not dev[0] and not any(dev[1]):
+            return
+        try:
+            await asyncio.wait_for(
+                self._mc.commands.set_channel(slot, "", b"\x00" * 16),
+                timeout=5.0,
+            )
+            logger.info("sync_channels: cleared slot %d", slot)
+        except Exception:
+            logger.exception("sync_channels: failed to clear slot %d", slot)
 
     async def _clear_extras(
         self,
@@ -156,8 +201,8 @@ class MeshcoreChannelSync:
             dev = device_slots.get(idx)
             if dev is None:
                 break
-            dev_name, _ = dev
-            if not dev_name:
+            dev_name, secret = dev
+            if not dev_name and not any(secret):
                 continue
             try:
                 await asyncio.wait_for(

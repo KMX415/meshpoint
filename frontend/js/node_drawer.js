@@ -5,6 +5,7 @@
 class NodeDrawer {
     constructor(drawerId, options = {}) {
         this._drawer = document.getElementById(drawerId);
+        this._localCheck = options.isLocal;
         this._onSendMessage = options.onSendMessage || null;
         this._onNodeInfo = options.onNodeInfo || null;
         this._canNodeInfo = options.canNodeInfo || (() => false);
@@ -22,17 +23,27 @@ class NodeDrawer {
         }
     }
 
+    _isLocal(node) {
+        return this._localCheck?.(node) === true;
+    }
+
     async open(node) {
         this._currentNode = node;
         this._metricsHours = 24;
         this._renderSkeleton(node);
         this._drawer.classList.add('nd-drawer--open');
 
+        if (this._isLocal(node)) {
+            this._renderFull(node);
+            return;
+        }
+
         const [detail, metrics] = await Promise.all([
             this._fetchDetail(node.node_id),
             this._fetchMetricsHistory(node.node_id, this._metricsHours),
         ]);
 
+        if (this._currentNode !== node) return;
         const merged = { ...node, ...detail };
         merged._metricsHistory = metrics;
         if (metrics.telemetry && metrics.telemetry.length > 0) {
@@ -73,11 +84,11 @@ class NodeDrawer {
                         <div class="nd-header__id">!${this._esc(node.node_id)}</div>
                     </div>
                 </div>
-                <button class="nd-header__favorite${favClass}"
+                ${this._isLocal(node) ? '' : `<button class="nd-header__favorite${favClass}"
                         data-favorite-toggle
                         aria-pressed="${isFav ? 'true' : 'false'}"
                         aria-label="${favTitle}"
-                        title="${favTitle}">${favGlyph}</button>
+                        title="${favTitle}">${favGlyph}</button>`}
                 <button class="nd-close" title="Close">&times;</button>
             </div>
             <div class="nd-body">
@@ -115,6 +126,11 @@ class NodeDrawer {
 
         body.innerHTML = '';
         body.appendChild(this._buildActions(n));
+        if (this._isLocal(n)) {
+            body.appendChild(this._buildInfoSection(n));
+            if (n.has_position) body.appendChild(this._buildPositionSection(n));
+            return;
+        }
         body.appendChild(this._buildMetricsChartSection(n));
         body.appendChild(this._buildInfoSection(n));
         body.appendChild(this._buildSignalSection(n));
@@ -128,14 +144,17 @@ class NodeDrawer {
         const div = document.createElement('div');
         div.className = 'nd-actions';
 
-        const msgBtn = document.createElement('button');
-        msgBtn.className = 'nd-action-btn nd-action-btn--primary';
-        msgBtn.textContent = 'Send Message';
-        msgBtn.addEventListener('click', () => {
-            if (this._onSendMessage) this._onSendMessage(n);
-            this.close();
-        });
-        div.appendChild(msgBtn);
+        const local = this._isLocal(n);
+        if (!local) {
+            const msgBtn = document.createElement('button');
+            msgBtn.className = 'nd-action-btn nd-action-btn--primary';
+            msgBtn.textContent = 'Send Message';
+            msgBtn.addEventListener('click', () => {
+                if (this._onSendMessage) this._onSendMessage(n);
+                this.close();
+            });
+            div.appendChild(msgBtn);
+        }
 
         if (n.has_position) {
             const mapBtn = document.createElement('button');
@@ -147,6 +166,8 @@ class NodeDrawer {
             });
             div.appendChild(mapBtn);
         }
+
+        if (local) return div;
 
         if (this._onNodeInfo && this._canNodeInfo(n) && n.protocol === 'meshtastic' && /^!?[0-9a-f]{8}$/i.test(n.node_id)) {
             const infoBtn = document.createElement('button');
@@ -244,8 +265,10 @@ class NodeDrawer {
         if (band) rows.push(['Band', band]);
         if (n.firmware_version) rows.push(['Firmware', n.firmware_version]);
         rows.push(['Node ID', `!${n.node_id}`]);
-        rows.push(['First Seen', this._formatDate(n.first_seen)]);
-        rows.push(['Last Heard', this._formatDate(n.last_heard)]);
+        if (!this._isLocal(n)) {
+            rows.push(['First Seen', this._formatDate(n.first_seen)]);
+            rows.push(['Last Heard', this._formatDate(n.last_heard)]);
+        }
         if (n.packet_count) rows.push(['Packets', n.packet_count.toLocaleString()]);
 
         return this._buildSection('Node Info', rows, true);

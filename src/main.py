@@ -53,6 +53,7 @@ def _add_concentrator_source(coordinator: PipelineCoordinator, config) -> None:
                 spi_path=config.capture.concentrator_spi_device,
                 syncword=config.radio.sync_word,
                 radio_config=config.radio,
+                additional_receive=config.additional_receive,
                 sx1261_spi_path=config.radio.sx1261_spi_path,
             )
         )
@@ -69,6 +70,11 @@ def _add_meshcore_usb_source(coordinator: PipelineCoordinator, config) -> None:
                 serial_port=usb_cfg.serial_port,
                 baud_rate=usb_cfg.baud_rate,
                 auto_detect=usb_cfg.auto_detect,
+                companion_boot_time=usb_cfg.companion_boot_time,
+                serial_compatibility=usb_cfg.serial_compatibility,
+                connection_type=usb_cfg.connection_type,
+                tcp_host=usb_cfg.tcp_host,
+                tcp_port=usb_cfg.tcp_port,
             )
         )
     except ImportError:

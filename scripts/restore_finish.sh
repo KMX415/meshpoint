@@ -4,7 +4,8 @@
 # Stops meshpoint, stashes the current config + data tree, extracts the backup,
 # fixes ownership, and restarts the service. Invoked detached from the API so the
 # HTTP response can return before systemctl stop kills this process tree.
-set -euo pipefail
+# Inherit ERR in functions so failed data clearing triggers service recovery.
+set -Eeuo pipefail
 
 ARCHIVE_PATH="${1:-}"
 MESHPOINT_DIR="${MESHPOINT_DIR:-/opt/meshpoint}"

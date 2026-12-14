@@ -3,7 +3,8 @@
 Gate 1: mqtt.enabled must be true (off by default).
 Gate 2: only packets from channels listed in publish_channels are published.
 
-Only broadcasts are eligible, regardless of channel. A separate packet copy
+Only broadcasts are eligible. Other Meshtastic senders must opt in to MQTT
+on every broker, including local brokers. A separate packet copy
 applies location privacy before protobuf, JSON, or Home Assistant output.
 
 Supports dual-protocol publishing (Meshtastic + MeshCore) with optional
@@ -54,8 +55,12 @@ class MqttPublisher:
         config: MqttConfig,
         device_name: str,
         channel_keys: Optional[dict[str, str]] = None,
+        own_node_id: Optional[int] = None,
     ):
         self._config = config
+        self._own_node_id = own_node_id
+        self._blocked_opt_out_count = 0
+        self._last_opt_out_log_monotonic = None
         self._gateway_id = _resolve_gateway_id(config.gateway_id, device_name)
         self._client: Optional[paho_mqtt.Client] = None
         self._connected = False
@@ -109,6 +114,7 @@ class MqttPublisher:
             "connected": self._connected,
             "publish_count": self._publish_count,
             "blocked_destination_count": self._blocked_destination_count,
+            "blocked_opt_out_count": self._blocked_opt_out_count,
             "disconnect_count": self._disconnect_count,
             "last_connect_rc": self._last_connect_rc,
             "last_disconnect_rc": self._last_disconnect_rc,
@@ -246,7 +252,7 @@ class MqttPublisher:
         return True
 
     def _passes_safety_gates(self, packet: Packet) -> bool:
-        if not self._config.enabled:
+        if packet.channel_unverified or not self._config.enabled:
             return False
         if not is_broadcast(packet):
             self._blocked_destination_count += 1
@@ -265,6 +271,9 @@ class MqttPublisher:
         if not packet.decrypted and packet.encrypted_payload:
             return False
 
+        if not self._sender_allows_mqtt(packet):
+            return False
+
         channel_name = self._resolve_channel_name(packet)
         if channel_name.lower() not in self._allowed_channels:
             logger.debug(
@@ -273,6 +282,30 @@ class MqttPublisher:
             return False
 
         return True
+
+    def _sender_allows_mqtt(self, packet: Packet) -> bool:
+        """Require explicit Meshtastic consent from other nodes on every broker."""
+        if packet.protocol != Protocol.MESHTASTIC:
+            return True
+        if self._is_own_packet(packet) or packet.ok_to_mqtt is True:
+            return True
+        self._blocked_opt_out_count += 1
+        now = time.monotonic()
+        if self._last_opt_out_log_monotonic is None or now - self._last_opt_out_log_monotonic >= 60:
+            logger.info(
+                "MQTT privacy: skipped packets whose sender did not opt in to MQTT (%d total)",
+                self._blocked_opt_out_count,
+            )
+            self._last_opt_out_log_monotonic = now
+        return False
+
+    def _is_own_packet(self, packet: Packet) -> bool:
+        if self._own_node_id is None or not isinstance(packet.source_id, str):
+            return False
+        try:
+            return int(packet.source_id, 16) == (self._own_node_id & 0xFFFFFFFF)
+        except ValueError:
+            return False
 
     def _resolve_channel_name(self, packet: Packet) -> str:
         if packet.protocol == Protocol.MESHTASTIC and packet.remote_channel_name:
@@ -345,31 +378,25 @@ class HomeAssistantDiscovery:
     def __init__(self, client: paho_mqtt.Client, gateway_id: str):
         self._client = client
         self._gateway_id = gateway_id
-        self._announced_nodes: set[str] = set()
+        self._announced_sensors: set[tuple[str, str]] = set()
 
     def announce_node(self, packet: Packet) -> None:
         if not packet.decoded_payload:
             return
 
         node_id = packet.source_id
-        if node_id in self._announced_nodes:
-            return
-
-        payload = packet.decoded_payload
-        sensors = []
-
-        if payload.get("battery_level") is not None:
-            sensors.append(self._battery_config(node_id))
-        if payload.get("temperature") is not None:
-            sensors.append(self._temperature_config(node_id))
-        if payload.get("latitude") is not None:
-            sensors.append(self._gps_tracker_config(node_id))
-
-        for topic, config_payload in sensors:
-            self._client.publish(topic, config_payload, qos=1, retain=True)
-
-        if sensors:
-            self._announced_nodes.add(node_id)
+        for field, build_config in (
+            ("battery_level", self._battery_config),
+            ("temperature", self._temperature_config),
+            ("latitude", self._gps_tracker_config),
+        ):
+            sensor = (node_id, field)
+            if packet.decoded_payload.get(field) is None or sensor in self._announced_sensors:
+                continue
+            topic, config_payload = build_config(node_id)
+            result = self._client.publish(topic, config_payload, qos=1, retain=True)
+            if result.rc == 0:
+                self._announced_sensors.add(sensor)
 
     def publish_state(self, packet: Packet) -> None:
         """Publish retained state for Home Assistant discovery topics."""
@@ -458,7 +485,7 @@ class HomeAssistantDiscovery:
             "device": self._device_block(node_id),
             "state_topic": f"meshpoint/{node_id}/telemetry",
             "value_template": "{{ value_json.temperature }}",
-            "unit_of_measurement": "°C",
+            "unit_of_measurement": "\u00b0C",
             "device_class": "temperature",
         }
         return topic, json.dumps(config)

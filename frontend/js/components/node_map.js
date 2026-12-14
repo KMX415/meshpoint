@@ -166,7 +166,7 @@ class NodeMap {
 
         const bounds = [];
 
-        if (device && device.latitude && device.longitude) {
+        if (device && device.latitude != null && device.longitude != null) {
             this._addDeviceMarker(device);
             bounds.push([device.latitude, device.longitude]);
         }

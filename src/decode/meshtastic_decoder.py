@@ -7,7 +7,10 @@ from typing import Any, Optional
 
 from src.decode.crypto_service import CryptoService
 from src.decode.pki_crypto import PKC_OVERHEAD
-from src.decode.portnum_handlers import PORTNUM_ROUTING, dispatch_portnum
+from src.decode.portnum_handlers import (
+    PORTNUM_ROUTING, PORTNUM_TELEMETRY, PORTNUM_TEXT, PORTNUM_TRACEROUTE,
+    dispatch_portnum,
+)
 from src.models.node import Node
 from src.models.packet import Packet, PacketType, Protocol
 from src.models.signal import SignalMetrics
@@ -52,6 +55,7 @@ class MeshtasticDecoder:
         raw_app_payload: Optional[bytes] = None
         request_id = 0
         remote_channel_name: Optional[str] = None
+        ok_to_mqtt: Optional[bool] = None
 
         if pre_decoded is not None:
             # Stick already decrypted; ciphertext discarded by protobuf oneof.
@@ -62,6 +66,7 @@ class MeshtasticDecoder:
             raw_app_payload = pre_decoded.get("payload") or None
             request_id = pre_decoded.get("request_id", 0)
             remote_channel_name = pre_decoded.get("channel_name")
+            ok_to_mqtt = ok_to_mqtt_from_bitfield(pre_decoded.get("bitfield"))
             if decoded_payload is not None:
                 decrypted = True
 
@@ -113,6 +118,7 @@ class MeshtasticDecoder:
                     )
                     if decoded_payload is not None:
                         decrypted = True
+                        ok_to_mqtt = read_ok_to_mqtt(decrypted_bytes)
                     else:
                         logger.warning(
                             "PKI DM from %08x: decrypt OK but payload parse failed",
@@ -136,25 +142,15 @@ class MeshtasticDecoder:
                 )
 
         matched_channel_index: Optional[int] = None
-        if not decrypted and pre_decoded is None:
-            for key_index, key in enumerate(self._crypto.get_all_keys()):
-                if key is None:
-                    continue
-                decrypted_bytes = self._crypto.decrypt_meshtastic(
-                    encrypted_payload,
-                    header["packet_id"],
-                    header["source_id"],
-                    key=key,
-                )
-                if decrypted_bytes is None:
-                    continue
-                decoded_payload, packet_type, raw_app_payload, request_id = (
-                    self._decode_payload(decrypted_bytes)
-                )
-                if decoded_payload is not None:
-                    decrypted = True
-                    matched_channel_index = key_index
-                    break
+        channel_unverified = False
+        if not decrypted and pre_decoded is None and encrypted_payload:
+            match = self._select_channel(header, encrypted_payload)
+            if match is not None:
+                matched_channel_index, channel_unverified, result, plaintext = match
+                decoded_payload, packet_type, raw_app_payload, request_id = result
+                decrypted = True
+                if not channel_unverified:
+                    ok_to_mqtt = read_ok_to_mqtt(plaintext)
 
         if not decrypted and encrypted_payload:
             packet_type = PacketType.ENCRYPTED
@@ -182,13 +178,51 @@ class MeshtasticDecoder:
             decoded_payload=decoded_payload,
             encrypted_payload=encrypted_payload if not decrypted else None,
             raw_app_payload=raw_app_payload,
+            ok_to_mqtt=ok_to_mqtt,
             raw_radio_packet=bytes(raw_bytes),
             decrypted=decrypted,
             matched_channel_index=matched_channel_index,
+            channel_unverified=channel_unverified,
             remote_channel_name=remote_channel_name,
             signal=signal,
             timestamp=datetime.now(timezone.utc),
         )
+
+    def _select_channel(self, header: dict, ciphertext: bytes):
+        # CTR has no authentication tag. The one-byte channel hash is a hint,
+        # never proof. Check other keys even after a matching hash succeeds.
+        slots = self._crypto.meshtastic_rx_slots()
+        hints = [
+            i for i, (name, key) in enumerate(slots)
+            if key is not None and CryptoService.compute_channel_hash(name, key) == header["channel_hash"]
+        ]
+        seen = set()
+        match = None
+        for index in [*hints, *range(len(slots))]:
+            key = slots[index][1]
+            if key is None or key in seen:
+                continue
+            seen.add(key)
+            plaintext = self._crypto.decrypt_meshtastic(
+                ciphertext, header["packet_id"], header["source_id"], key=key
+            )
+            if not plaintext:
+                continue
+            result = self._decode_payload(plaintext, strict=True)
+            if result[0] is None:
+                continue
+            if match is not None:
+                # Distinct keys both produced plausible data. Keep only ciphertext.
+                return None
+            # Zero has special PKI / primary-channel meaning downstream.
+            # Never let a PSK match there authorize publishing or a reply.
+            unverified = (
+                header["channel_hash"] == 0
+                or hints != [index]
+                or result[1] == PacketType.UNKNOWN
+            )
+            match = (index, unverified, result, plaintext)
+        return match
 
     def decode_from_api_packet(
         self,
@@ -272,6 +306,7 @@ class MeshtasticDecoder:
             decoded_payload=decoded_payload,
             encrypted_payload=None,
             raw_app_payload=raw_app_payload,
+            ok_to_mqtt=ok_to_mqtt_from_bitfield(decoded.get("bitfield")),
             raw_radio_packet=None,
             decrypted=True,
             signal=signal,
@@ -290,7 +325,7 @@ class MeshtasticDecoder:
                bit 4=via_mqtt, bits 5-7=hop_start
         [13]   channel hash
         [14]   next_hop (relay)
-        [15]   relay_node (lowest byte of last relay node's ID; 0 = direct)
+        [15]   relay_node (transmitter marker; zero means unspecified)
 
         Returns None if the header parses but fails a structural-validity
         check (currently only ``hop_limit > hop_start``, which is
@@ -337,7 +372,7 @@ class MeshtasticDecoder:
             return None
 
     def _decode_payload(
-        self, decrypted: bytes
+        self, decrypted: bytes, *, strict: bool = False
     ) -> tuple[Optional[dict[str, Any]], PacketType, Optional[bytes], int]:
         """Decode the decrypted protobuf payload.
 
@@ -347,14 +382,14 @@ class MeshtasticDecoder:
             return None, PacketType.UNKNOWN, None, 0
 
         try:
-            return self._try_protobuf_decode(decrypted)
+            return self._try_protobuf_decode(decrypted, strict=strict)
         except Exception:
             logger.debug("Protobuf decode failed", exc_info=True)
             return None, PacketType.UNKNOWN, None, 0
 
     @staticmethod
     def _try_protobuf_decode(
-        payload: bytes,
+        payload: bytes, *, strict: bool = False,
     ) -> tuple[Optional[dict[str, Any]], PacketType, Optional[bytes], int]:
         """Attempt to decode the inner Data protobuf message.
 
@@ -370,11 +405,35 @@ class MeshtasticDecoder:
             inner = data_msg.payload
             request_id = int(data_msg.request_id) if data_msg.request_id else 0
 
+            if strict:
+                # Parsing alone accepts arbitrary unknown fields, including
+                # messages without a port. Reject those before dispatch.
+                if not 1 <= portnum <= 511:
+                    return None, PacketType.UNKNOWN, None, 0
+                size = data_msg.ByteSize()
+                data_msg.DiscardUnknownFields()
+                if data_msg.ByteSize() != size:
+                    return None, PacketType.UNKNOWN, None, 0
+                # Empty routing ACKs, telemetry and route requests are valid.
+                if not inner:
+                    ack = portnum == PORTNUM_ROUTING and request_id
+                    exchange = portnum in (PORTNUM_TELEMETRY, PORTNUM_TRACEROUTE) and (
+                        data_msg.want_response or request_id
+                    )
+                    if not (ack or exchange):
+                        return None, PacketType.UNKNOWN, None, 0
+                if portnum == PORTNUM_TEXT:
+                    inner.decode("utf-8")
+
             decoded, packet_type = dispatch_portnum(portnum, inner)
+            if strict and decoded and "raw_hex" in decoded and packet_type != PacketType.UNKNOWN:
+                return None, PacketType.UNKNOWN, None, 0
             if decoded is not None and packet_type == PacketType.NODEINFO:
                 decoded["want_response"] = bool(data_msg.want_response)
             return decoded, packet_type, bytes(inner) if inner else None, request_id
         except ImportError:
+            if strict:
+                return None, PacketType.UNKNOWN, None, 0
             return (
                 {"raw_hex": payload.hex(), "size": len(payload)},
                 PacketType.UNKNOWN,
@@ -495,3 +554,27 @@ def _decoded_from_api_fields(
     if portnum:
         return {"portnum": portnum}, PacketType.UNKNOWN
     return None, PacketType.UNKNOWN
+
+
+BITFIELD_OK_TO_MQTT_MASK = 0x01  # firmware: BITFIELD_OK_TO_MQTT_SHIFT 0
+
+
+def ok_to_mqtt_from_bitfield(bitfield: Any) -> Optional[bool]:
+    """Only a valid protobuf uint32 can convey the sender's MQTT choice."""
+    if type(bitfield) is not int or not 0 <= bitfield <= 0xFFFFFFFF:
+        return None
+    return bool(bitfield & BITFIELD_OK_TO_MQTT_MASK)
+
+
+def read_ok_to_mqtt(decrypted: bytes) -> Optional[bool]:
+    """Read the OK-to-MQTT bit from a decrypted Data protobuf."""
+    try:
+        from meshtastic.protobuf import mesh_pb2
+
+        data_msg = mesh_pb2.Data()
+        data_msg.ParseFromString(decrypted)
+        if not data_msg.HasField("bitfield"):
+            return None
+        return ok_to_mqtt_from_bitfield(data_msg.bitfield)
+    except Exception:
+        return None

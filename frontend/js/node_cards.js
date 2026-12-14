@@ -22,7 +22,7 @@ class NodeCards {
         fetch('/api/messages/status').then(r => r.ok ? r.json() : null).then(d => {
             this._tracerouteEnabled = d?.meshtastic?.traceroute_enabled === true;
             this._nodeinfoEnabled = d?.meshtastic?.nodeinfo_exchange_enabled === true;
-            this._localNodeId = String(d?.meshtastic?.node_id || '').replace(/^!/, '').toLowerCase();
+            if (!this._device) this._localNodeId = this._normalizeId(d?.meshtastic?.node_id);
             this._render();
         }).catch(() => {});
         this._searchQuery = '';
@@ -142,16 +142,20 @@ class NodeCards {
         btn.title = on ? 'Showing favorites only (click to clear)' : 'Show only favorited nodes';
     }
 
-    loadNodes(nodes) {
-        this._nodes = nodes;
+    loadNodes(nodes, device) {
+        if (device) {
+            this._device = device;
+            this._localNodeId = this._normalizeId(device.meshtastic_node_id);
+        }
+        this._nodes = nodes.filter(n => !this._isLocal(n));
         if (window.MeshpointRadioViewFilter) {
-            MeshpointRadioViewFilter.noteNodes(nodes);
+            MeshpointRadioViewFilter.noteNodes(this._nodes);
         }
         this._render();
     }
 
     updateFromPacket(packet) {
-        if (!packet.source_id) return;
+        if (!packet.source_id || this._isLocal({node_id: packet.source_id, protocol: packet.protocol})) return;
         const sig = packet.signal || {};
         const sf = sig.spreading_factor ?? packet.spreading_factor;
         const bw = sig.bandwidth_khz ?? packet.bandwidth_khz;
@@ -184,8 +188,19 @@ class NodeCards {
         this._render();
     }
 
+    _localCard() {
+        if (!this._localNodeId || !this._device) return null;
+        const device = this._device;
+        return {
+            node_id: this._localNodeId, protocol: 'meshtastic',
+            long_name: device.long_name || device.device_name, short_name: device.short_name,
+            latitude: device.latitude, longitude: device.longitude, altitude: device.altitude,
+            has_position: device.latitude != null && device.longitude != null,
+        };
+    }
+
     _render() {
-        let working = this._nodes;
+        let working = this._nodes.filter(n => !this._isLocal(n));
         if (this._searchQuery) {
             working = working.filter(n => {
                 const name = (n.long_name || n.short_name || '').toLowerCase();
@@ -195,6 +210,8 @@ class NodeCards {
         }
         working = this._applyFilter(working);
         working = this._applySort(working);
+        const local = this._localCard();
+        if (local) working.unshift(local);
 
         if (working.length === 0) {
             this._container.innerHTML =
@@ -221,10 +238,9 @@ class NodeCards {
                 this._runTraceroute(btn.closest('.nc-card').dataset.nodeId);
             });
         });
-        this._container.querySelectorAll('.nc-card').forEach(el => {
+        this._container.querySelectorAll('.nc-card').forEach((el, index) => {
             el.addEventListener('click', () => {
-                const nodeId = el.dataset.nodeId;
-                const node = this._nodes.find(n => n.node_id === nodeId);
+                const node = working[index];
                 if (node && this._onCardClick) this._onCardClick(node);
             });
         });
@@ -234,13 +250,35 @@ class NodeCards {
         if (this._traceRunning || !this._tracerouteEnabled || this._isLocal({node_id: destination})) return;
         this._traceRunning = true;
         const dialog = document.createElement('dialog');
-        dialog.style.cssText = 'background:#172231;color:#e5e7eb;border:1px solid #64748b;border-radius:8px;padding:24px;max-width:90vw';
+        dialog.className = 'nc-trace-dialog';
+        dialog.setAttribute('aria-labelledby', 'nc-trace-title');
+        const heading = document.createElement('h2');
+        heading.id = 'nc-trace-title';
+        heading.textContent = 'Traceroute';
+        const target = document.createElement('p');
+        target.className = 'nc-trace-target';
+        const node = this._nodes.find(n => n.node_id === destination);
+        target.textContent = node?.display_name || node?.long_name || node?.short_name || destination;
+        const identity = document.createElement('span');
+        identity.className = 'nc-trace-id';
+        identity.textContent = destination;
+        if (target.textContent !== destination) target.append(identity);
+        const fields = document.createElement('div');
+        fields.className = 'nc-trace-fields';
+        const actions = document.createElement('div');
+        actions.className = 'nc-trace-actions';
         const status = document.createElement('p');
-        status.textContent = 'Sending traceroute to ' + destination + '…';
+        status.className = 'nc-trace-status';
+        status.setAttribute('role', 'status');
+        status.setAttribute('aria-live', 'polite');
+        status.textContent = 'Loading available channels…';
         const close = document.createElement('button');
         close.textContent = 'Close';
+        close.className = 'nc-trace-button';
+        close.type = 'button';
         close.onclick = () => dialog.close();
-        dialog.append(status, close);
+        actions.append(close);
+        dialog.append(heading, target, fields, status, actions);
         document.body.appendChild(dialog);
         dialog.showModal();
         const norm = v => String(v || '').replace(/^!/, '').toLowerCase();
@@ -251,7 +289,7 @@ class NodeCards {
             const channels = (await channelResponse.json()).filter(c => c.protocol === 'meshtastic');
             if (!dialog.open) return;
             const channel = document.createElement('select');
-            channel.setAttribute('aria-label', 'Channel');
+            channel.id = 'nc-trace-channel';
             for (const c of channels) {
                 const option = document.createElement('option');
                 option.value = c.channel;
@@ -259,21 +297,30 @@ class NodeCards {
                 channel.appendChild(option);
             }
             const hops = document.createElement('select');
-            hops.setAttribute('aria-label', 'Hop limit');
+            hops.id = 'nc-trace-hops';
             for (let i = 0; i <= 7; i++) {
                 const option = document.createElement('option');
                 option.value = i;
-                option.textContent = i + ' hops';
+                option.textContent = i === 0 ? 'Direct only (0 hops)' : i + (i === 1 ? ' hop' : ' hops');
                 option.selected = i === 3;
                 hops.appendChild(option);
             }
             const send = document.createElement('button');
             send.textContent = 'Start traceroute';
+            send.type = 'button';
+            send.className = 'nc-trace-button nc-trace-button--primary';
             send.disabled = !channels.length;
-            dialog.insertBefore(channel, close);
-            dialog.insertBefore(hops, close);
-            dialog.insertBefore(send, close);
-            status.textContent = 'Choose a channel and hop limit';
+            for (const [text, control] of [['Channel', channel], ['Hop limit', hops]]) {
+                const label = document.createElement('label');
+                label.htmlFor = control.id;
+                const caption = document.createElement('span');
+                caption.textContent = text;
+                label.append(caption, control);
+                fields.append(label);
+            }
+            actions.append(send);
+            status.textContent = channels.length ? 'Choose a channel and hop limit. Results may take up to 60 seconds.' : 'No Meshtastic channels available. Close this window and check your channel configuration.';
+            if (channels.length) channel.focus();
             const confirmed = await new Promise(resolve => {
                 send.onclick = () => resolve(true);
                 dialog.addEventListener('close', () => resolve(false), {once: true});
@@ -282,35 +329,43 @@ class NodeCards {
             send.disabled = true;
             channel.disabled = true;
             hops.disabled = true;
+            send.textContent = 'Traceroute in progress';
+            status.textContent = 'Sending traceroute…';
+            dialog.dataset.state = 'waiting';
             started = Date.now();
             const query = new URLSearchParams({channel: channel.value, hop_limit: hops.value});
             const tx = await fetch('/api/messages/traceroute/' + encodeURIComponent(destination) + '?' + query, {method:'POST'});
             const result = await tx.json();
             if (!tx.ok || !result.success) throw new Error(result.error || result.detail || 'TX failed');
             const requestId = parseInt(result.packet_id, 16);
-            this._localNodeId = norm(result.source_id);
-            status.textContent = 'Waiting for response… (' + result.packet_id + ')';
+            const traceSourceId = norm(result.source_id);
+            status.textContent = 'Request sent. Waiting for an RF response…';
             while (dialog.open && Date.now() - started < 60000) {
                 const rx = await fetch('/api/packets/by-source/' + encodeURIComponent(norm(destination)) + '?limit=100');
                 if (!rx.ok) throw new Error('Packet lookup failed');
                 const packets = await rx.json();
                 const match = packets.find(p => p.packet_type === 'traceroute' && p.decrypted &&
                     p.capture_source === 'concentrator' && !p.via_mqtt && p.channel_hash === result.channel_hash &&
-                    norm(p.source_id) === norm(destination) && norm(p.destination_id) === norm(this._localNodeId) &&
+                    norm(p.source_id) === norm(destination) && norm(p.destination_id) === traceSourceId &&
                     Number(p.decoded_payload?.request_id) === requestId && Date.parse(p.timestamp) >= started - 5000);
                 if (match && dialog.open) {
                     dialog.close();
                     const names = new Map(this._nodes.map(n => [norm(n.node_id), n.display_name || n.long_name || n.short_name]));
-                    new PacketDetailModal().show(match, {localNodeId:this._localNodeId, elapsedMs:Date.now()-started,
+                    new PacketDetailModal().show(match, {localNodeId:traceSourceId, elapsedMs:Date.now()-started,
                         formatNodeId:id => names.get(norm(id)) || '!' + norm(id),
                         shortNodeId:id => this._nodes.find(n => norm(n.node_id) === norm(id))?.short_name || norm(id).slice(-4)});
                     return;
                 }
                 await new Promise(resolve => setTimeout(resolve, 1000));
             }
-            status.textContent = 'Traceroute timed out (60 s)';
+            if (dialog.open) {
+                dialog.dataset.state = 'warning';
+                status.textContent = 'No RF response within 60 seconds. Close this window to try again.';
+                send.textContent = 'No response';
+            }
         } catch (e) {
-            status.textContent = String(e.message || e);
+            dialog.dataset.state = 'error';
+            status.textContent = 'Traceroute could not complete: ' + String(e.message || e) + '. Close this window to try again.';
         } finally {
             this._traceRunning = false;
             if (!dialog.open) dialog.remove();
@@ -322,7 +377,7 @@ class NodeCards {
         if (this._nodeinfoRunning || !this._nodeinfoEnabled || this._isLocal({node_id: destination})) return;
         this._nodeinfoRunning = true;
         const dialog = document.createElement('dialog');
-        dialog.style.cssText = 'background:#172231;color:#e5e7eb;border:1px solid #64748b;border-radius:8px;padding:24px;max-width:90vw';
+        dialog.className = 'nc-nodeinfo-dialog';
         const status = document.createElement('p');
         status.textContent = 'Request node info from ' + destination + '…';
         const close = document.createElement('button');
@@ -398,8 +453,15 @@ class NodeCards {
         }
     }
 
+    _normalizeId(value) {
+        const id = String(value || '').replace(/^!/, '').toLowerCase();
+        if (!/^[0-9a-f]{1,8}$/.test(id) || /^0+$/.test(id) || id === 'ffffffff') return '';
+        return id.padStart(8, '0');
+    }
+
     _isLocal(n) {
-        return !!this._localNodeId && String(n.node_id || '').replace(/^!/, '').toLowerCase() === this._localNodeId;
+        return !!this._localNodeId && (n.protocol || 'meshtastic') === 'meshtastic' &&
+            this._normalizeId(n.node_id) === this._localNodeId;
     }
 
     _applyFilter(nodes) {
@@ -433,18 +495,19 @@ class NodeCards {
         const avatarColor = this._hashColor(n.node_id || '');
         const proto = n.protocol || 'meshtastic';
         const protoBadge = proto === 'meshcore' ? 'MC' : 'MT';
+        const local = this._isLocal(n);
         const heardAt = n.last_heard || n.last_seen;
         const online = this._isOnline(heardAt);
-        const onlineDot = online
+        const onlineDot = local ? '' : online
             ? '<span class="nc-online nc-online--on" title="Heard within 2 hours"></span>'
             : '<span class="nc-online nc-online--off" title="Not heard within 2 hours"></span>';
-        const isFav = !!(window.MeshpointNodeFavorites && window.MeshpointNodeFavorites.has(n.node_id));
+        const isFav = !local && !!(window.MeshpointNodeFavorites && window.MeshpointNodeFavorites.has(n.node_id));
         const favClass = isFav ? ' nc-card__favorite--on' : '';
         const favTitle = isFav ? 'Remove favorite' : 'Add favorite';
         const favGlyph = isFav ? '\u2605' : '\u2606';
 
-        const signal = this._buildSignal(n);
-        const telemetry = this._buildTelemetry(n);
+        const signal = local ? '' : this._buildSignal(n);
+        const telemetry = local ? '' : this._buildTelemetry(n);
         const meta = this._buildMeta(n);
 
         return `<div class="nc-card${isFav ? ' nc-card--fav' : ''}" data-node-id="${this._esc(n.node_id)}">
@@ -452,20 +515,22 @@ class NodeCards {
                 <div class="nc-avatar" style="background:${avatarColor}">${shortLabel}</div>
                 <div class="nc-card__identity">
                     <div class="nc-card__name">${onlineDot} ${name}</div>
-                    <div class="nc-card__heard">${this._timeAgo(heardAt)}</div>
+                    <div class="nc-card__heard">${local ? 'Local node' : this._timeAgo(heardAt)}</div>
                 </div>
-                <button type="button"
+                ${local ? '' : `<button type="button"
                         class="nc-card__favorite${favClass}"
                         data-favorite-toggle
                         aria-label="${favTitle}"
                         aria-pressed="${isFav ? 'true' : 'false'}"
-                        title="${favTitle}">${favGlyph}</button>
+                        title="${favTitle}">${favGlyph}</button>`}
                 <span class="nc-proto nc-proto--${proto}">${protoBadge}</span>
             </div>
             ${signal}
             ${telemetry}
+            <div class="nc-card__footer">
             ${meta}
-            ${this._tracerouteEnabled && proto === 'meshtastic' && !this._isLocal(n) && /^[!]?([0-9a-f]{8})$/i.test(n.node_id) ? '<button type="button" class="nc-chip" data-traceroute>Traceroute</button>' : ''}
+            ${this._tracerouteEnabled && proto === 'meshtastic' && !this._isLocal(n) && /^[!]?([0-9a-f]{8})$/i.test(n.node_id) ? '<button type="button" class="nc-trace-trigger" data-traceroute>Traceroute</button>' : ''}
+            </div>
         </div>`;
     }
 

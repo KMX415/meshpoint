@@ -92,8 +92,18 @@ class GpsConfigCard {
                             <span class="cfg-field__label">Hardware description</span>
                             <input class="cfg-field__input" type="text" data-gps-hw-desc
                                    placeholder="RAK2287 + Raspberry Pi 4">
+                            <span class="cfg-field__hint">Editing this description does not change the hardware model other Meshtastic nodes see.</span>
                         </label>
                     </fieldset>
+
+                    <div data-gateway-model hidden>
+                        <label class="cfg-field__label" for="gateway-hw-model">Meshtastic hardware model</label>
+                        <output id="gateway-hw-model" class="cfg-field__resolved" data-gateway-model-value></output>
+                        <span class="cfg-field__hint">
+                            Meshpoint uses this compatibility identifier in gateway NodeInfo and MQTT map reports.
+                            Your physical concentrator can have a different name.
+                        </span>
+                    </div>
 
                     <fieldset class="cfg-fieldset" data-gpsd-fields hidden>
                         <legend class="cfg-fieldset__legend">gpsd connection</legend>
@@ -238,6 +248,12 @@ class GpsConfigCard {
         if (this._lng && device.longitude != null) this._lng.value = device.longitude;
         if (this._alt && device.altitude != null) this._alt.value = device.altitude;
         if (this._hwDesc) this._hwDesc.value = device.hardware_description || '';
+        const model = device.meshtastic_hw_model;
+        const modelRow = this._root.querySelector('[data-gateway-model]');
+        modelRow.hidden = !Number.isInteger(model);
+        const name = typeof HW_NAMES !== 'undefined' && HW_NAMES[model];
+        this._root.querySelector('[data-gateway-model-value]').textContent =
+            modelRow.hidden ? '' : name ? `${name} (${model})` : String(model);
 
         if (this._gpsdHost && location.gpsd_host) this._gpsdHost.value = location.gpsd_host;
         if (this._gpsdPort && location.gpsd_port) this._gpsdPort.value = location.gpsd_port;

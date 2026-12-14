@@ -118,8 +118,62 @@ class RegionApiTests(unittest.IsolatedAsyncioTestCase):
             wrapper.send.return_value=0
             service=TxService(wrapper=wrapper,transmit_config=TransmitConfig(),radio_config=RadioConfig(region=region),persist_derived_node_id=False)
             result=await service._send_native(Mock(rf_power=power),10)
-            self.assertEqual(result,0 if allowed else -3)
+            self.assertEqual(result,0 if allowed else -4)
             self.assertEqual(wrapper.send.call_count,1 if allowed else 0)
+
+    async def test_explicit_listeners_use_new_region_edges(self):
+        from src.radio.additional_receive import build_receive_plan
+
+        for region, (low, high, default, _) in ADDITIONAL_REGIONS.items():
+            radio = RadioConfig(region=region, frequency_mhz=default)
+            count = round((high - low) * 8)
+            for slot, expected in [(1, low + 0.0625), (count, high - 0.0625)]:
+                net = dict(id="aux", preset="LONG_SLOW", tuning=dict(kind="slot", slot=slot))
+                settings = dict(mode="explicit", networks=[net])
+                plan, rows = build_receive_plan(radio, settings)
+                self.assertEqual(rows[0]["frequency_hz"], round(expected * 1e6))
+                self.assertEqual(plan.single_sf_channel.frequency_hz, round(default * 1e6))
+            net["tuning"]["slot"] = count + 1
+            with self.assertRaises(ValueError):
+                build_receive_plan(radio, settings)
+
+    async def test_region_change_checks_both_guards_before_saving(self):
+        cfg = AppConfig()
+        cfg.radio.frequency_mhz = 906.875
+        cfg.transmit.enabled = True
+        cfg.transmit.tx_power_dbm = 22
+        net = dict(id="aux", preset="LONG_SLOW", tuning=dict(kind="slot", slot=1))
+        cfg.additional_receive = dict(mode="explicit", networks=[net])
+        with patch.object(routes, "_config", cfg), patch.object(routes, "save_section_to_yaml") as save:
+            with self.assertRaises(HTTPException) as exc:
+                await routes.update_radio(routes.RadioUpdate(region="JP"))
+            self.assertIn("power", str(exc.exception.detail))
+            cfg.transmit.tx_power_dbm = 13
+            net["tuning"]["slot"] = 25
+            with self.assertRaises(HTTPException) as exc:
+                await routes.update_radio(routes.RadioUpdate(region="JP"))
+            self.assertEqual(exc.exception.status_code, 422)
+            self.assertIn("aux", str(exc.exception.detail))
+            save.assert_not_called()
+            self.assertEqual((cfg.radio.region, cfg.radio.frequency_mhz), ("US", 906.875))
+            net["tuning"]["slot"] = 24
+            await routes.update_radio(routes.RadioUpdate(region="JP"))
+            self.assertEqual(cfg.radio.region, "JP")
+
+    async def test_receive_only_and_power_errors_are_distinct(self):
+        from unittest.mock import Mock
+        from src.transmit.tx_service import TxService
+        from src.config import TransmitConfig
+
+        wrapper = Mock()
+        tx = TxService(wrapper=wrapper, transmit_config=TransmitConfig(),
+                       radio_config=RadioConfig(region="JP"), persist_derived_node_id=False)
+        trigger = Mock(receive_origin=None, capture_source="concentrator")
+        denied = await tx._send_native(Mock(rf_power=13), 10, trigger=trigger)
+        over = await tx._send_native(Mock(rf_power=14), 10)
+        self.assertIn("receive-only", tx._native_send_error(denied))
+        self.assertIn("power", tx._native_send_error(over))
+        wrapper.send.assert_not_called()
 
     async def test_region_defaults(self):
         for region,(_,_,freq,_) in ADDITIONAL_REGIONS.items():

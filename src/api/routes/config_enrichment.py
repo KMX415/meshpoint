@@ -9,6 +9,7 @@ from src.capture.meshtasticd_module_preset import (
     module_id_from_preset_filename,
 )
 from src.config import AppConfig
+from src.models.meshtastic_hardware import HW_MODEL_PORTDUINO
 
 
 def _preset_badge(preset_file: str) -> str:
@@ -66,6 +67,8 @@ def enrich_config_payload(
         "cleanup_interval_seconds": storage.cleanup_interval_seconds,
     }
     sources = list(capture.sources or [])
+    if platform == "gateway" and "concentrator" in sources:
+        base["device"]["meshtastic_hw_model"] = HW_MODEL_PORTDUINO
     md = capture.meshtasticd
     preset_file = md.preset or ""
     base["capture"] = {
@@ -85,6 +88,8 @@ def enrich_config_payload(
             "serial_port": mc_usb.serial_port,
             "baud_rate": mc_usb.baud_rate,
             "auto_detect": mc_usb.auto_detect,
+            "companion_boot_time": mc_usb.companion_boot_time,
+            "serial_compatibility": mc_usb.serial_compatibility,
             "connection_type": mc_usb.connection_type,
         },
         "meshcore_usb_in_sources": "meshcore_usb" in sources,

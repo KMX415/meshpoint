@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import shutil
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -15,11 +16,10 @@ from src.api.audit import AuditLogWriter
 from src.api.audit.dependencies import get_audit_writer
 from src.api.auth.dependencies import require_admin
 from src.api.auth.jwt_session import SessionClaims
-from src.api.routes.system_metrics import system_metrics
 from src.backup.archive_builder import BackupArchiveBuilder
 from src.backup.paths import (
     MAX_UPLOAD_BYTES,
-    is_excluded_data_relative,
+    iter_included_data_files,
     resolve_data_dir,
     resolve_local_config_path,
 )
@@ -63,12 +63,7 @@ def _estimate_backup_bytes(config: AppConfig) -> int:
         return total
 
     db_name = Path(config.storage.database_path).name
-    for path in data_dir.rglob("*"):
-        if not path.is_file():
-            continue
-        rel_parts = path.relative_to(data_dir).parts
-        if is_excluded_data_relative(rel_parts):
-            continue
+    for path in iter_included_data_files(data_dir):
         if path.name in {f"{db_name}-wal", f"{db_name}-shm"}:
             continue
         total += path.stat().st_size
@@ -80,8 +75,12 @@ async def backup_status(
     _claims: SessionClaims = Depends(require_admin),
 ) -> dict:
     config = _require_config()
-    metrics = await system_metrics()
-    disk_percent = float(metrics.get("disk_percent", 0))
+    # Both filesystem operations may block on slow storage.
+    disk, estimated_bytes = await asyncio.gather(
+        asyncio.to_thread(shutil.disk_usage, "/"),
+        asyncio.to_thread(_estimate_backup_bytes, config),
+    )
+    disk_percent = round(disk.used / disk.total * 100, 1) if disk.total else 0.0
     return {
         "device_id": config.device.device_id,
         "device_name": config.device.device_name,
@@ -89,7 +88,7 @@ async def backup_status(
             "config/local.yaml",
             "data/ (full directory, SQLite hot snapshot)",
         ],
-        "estimated_bytes": _estimate_backup_bytes(config),
+        "estimated_bytes": estimated_bytes,
         "disk_percent": disk_percent,
         "suggest_backup": disk_percent >= 90,
         "encryption": "none",

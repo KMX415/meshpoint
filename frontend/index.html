@@ -811,11 +811,11 @@
                 <div id="settings-dangerous-panel" class="dangerous-panel">
                     <header class="dangerous-panel__head">
                         <h2 class="dangerous-panel__title">System</h2>
-                        <p class="dangerous-panel__subtitle">Display preferences for this browser and service-level actions that can leave the host in a degraded state.</p>
+                        <p class="dangerous-panel__subtitle">Display preferences for this Meshpoint and service-level actions that can leave the host in a degraded state.</p>
                     </header>
                     <article class="auth-card meshpoint-display-card" id="meshpoint-display-prefs">
                         <h3 class="auth-card__title">Display units</h3>
-                        <p class="auth-card__hint">Saved in this browser only. Node cards, the node drawer, and packet details use these units. Telemetry is stored in Celsius and meters on the device.</p>
+                        <p class="auth-card__hint">Save once for all browsers on this Meshpoint. Other sessions pick up changes on reload. Stored telemetry stays in Celsius and meters.</p>
                         <fieldset class="cfg-fieldset">
                             <legend class="cfg-fieldset__legend">Temperature</legend>
                             <label class="cfg-field cfg-field--toggle">
@@ -838,6 +838,9 @@
                                 <span class="cfg-field__label">Kilometers and meters</span>
                             </label>
                         </fieldset>
+                        <div class="auth-card__actions">
+                            <button class="auth-button auth-button--primary" type="button" data-display-save>Save display units</button>
+                        </div>
                         <p class="auth-status" data-display-units-status aria-live="polite"></p>
                     </article>
                     <article class="auth-card backup-restore-card" id="meshpoint-backup-restore">
@@ -939,6 +942,7 @@
     <script src="js/configuration/wismesh_radio_card.js"></script>
     <script src="js/configuration/identity_card.js"></script>
     <script src="js/configuration/radio_card.js"></script>
+    <script src="js/configuration/additional_receive_card.js"></script>
     <script src="js/configuration/nodeinfo_config_card.js"></script>
     <script src="js/configuration/broadcast_interval_card.js"></script>
     <script src="js/configuration/broadcast_status_card.js"></script>

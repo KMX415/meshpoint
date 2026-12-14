@@ -3,6 +3,7 @@ from pathlib import Path
 import shutil
 import tempfile
 from src.plugins import installer
+from src.config import saved_plugin_section
 
 
 def replace_disabled(runtime, catalog, source, entry, persist):
@@ -20,7 +21,7 @@ def replace_disabled(runtime, catalog, source, entry, persist):
         try:
             result = installer.install_from_source(catalog["owner"], catalog["repo"], source["ref"],
                                                    entry, runtime.apps_dir)
-            updated = {**settings, "enabled": False,
+            updated = {**saved_plugin_section(pid, settings), "enabled": False,
                        "source": {"url": source["url"], "commit": source["ref"]}}
             persist("plugins", {pid: updated})
         except Exception:
