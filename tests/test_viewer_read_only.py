@@ -54,6 +54,16 @@ def test_viewer_can_read_without_marking_read(clients):
     repository.mark_read.assert_not_awaited()
 
 
+def test_displayed_read_boundary_requires_admin_and_positive_id(clients):
+    viewer, admin, _, _, repository = clients
+    path = "/api/messages/conversation/test-node/read?through_id="
+    assert viewer.post(path + "42").status_code == 403
+    assert admin.post(path + "0").status_code == 422
+    repository.mark_read.assert_not_awaited()
+    assert admin.post(path + "42").status_code == 200
+    repository.mark_read.assert_awaited_once_with("test-node", 42)
+
+
 def test_read_marker_requires_admin(clients):
     viewer, admin, anonymous, _, repository = clients
     path = "/api/messages/conversation/test-node/read"

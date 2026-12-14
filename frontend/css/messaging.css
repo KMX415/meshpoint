@@ -30,6 +30,20 @@
 
 /* ── Outer panel ────────────────────────────────────────────────── */
 
+/* Fit below the actual toolbar and TX banner, even when either wraps. */
+#messaging-panel {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+}
+#messaging-panel .messaging,
+#messaging-panel .msg-chat {
+    flex: 1;
+    min-height: 0;
+}
+#messaging-panel .messaging { height: auto; }
+
 .messaging {
     display: flex;
     height: calc(100vh - 32px);

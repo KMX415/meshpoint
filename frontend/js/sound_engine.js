@@ -43,6 +43,29 @@ class SoundEngine {
         } catch (_e) { return false; }
     }
 
+    // Unlock during a user gesture. An unsolicited background event must
+    // never queue a suspended tone that plays minutes later on the next click.
+    unlockMessageAudio() {
+        this._getContext();
+    }
+
+    canPlayMessage() {
+        return this._ctx?.state === 'running';
+    }
+
+    // Message preferences and previews are independent of the UI sound switch.
+    async playMessage(tone, volume, preview = false) {
+        if (!volume) return false;
+        try {
+            const ctx = preview ? this._getContext() : this._ctx;
+            if (!ctx) return false;
+            if (preview && ctx.state === 'suspended') await ctx.resume();
+            if (ctx.state !== 'running') return false;
+            SoundEngine._render(ctx, SoundEngine._recipes[tone], volume / 100);
+            return true;
+        } catch { return false; }
+    }
+
     _getContext() {
         try {
             if (!this._ctx) {
@@ -50,12 +73,12 @@ class SoundEngine {
                 if (!Ctor) return null;
                 this._ctx = new Ctor();
             }
-            if (this._ctx.state === 'suspended') this._ctx.resume();
+            if (this._ctx.state === 'suspended') this._ctx.resume().catch(() => {});
             return this._ctx;
         } catch (_e) { return null; }
     }
 
-    static _render(ctx, recipe) {
+    static _render(ctx, recipe, volume = 1) {
         const now = ctx.currentTime;
         recipe.notes.forEach((note, idx) => {
             const osc = ctx.createOscillator();
@@ -65,7 +88,7 @@ class SoundEngine {
             const start = now + idx * (recipe.interval ?? 0.05);
             const end = start + (note.duration ?? 0.12);
             gain.gain.setValueAtTime(0, start);
-            gain.gain.linearRampToValueAtTime(note.gain ?? 0.05, start + 0.01);
+            gain.gain.linearRampToValueAtTime((note.gain ?? 0.05) * volume, start + 0.01);
             gain.gain.exponentialRampToValueAtTime(0.0001, end);
             osc.connect(gain).connect(ctx.destination);
             osc.start(start);
@@ -75,6 +98,9 @@ class SoundEngine {
 }
 
 SoundEngine._recipes = {
+    chime: { interval: 0.09, notes: [{ freq: 784 }, { freq: 1175, duration: 0.22 }] },
+    double: { interval: 0.14, notes: [{ freq: 880 }, { freq: 880 }] },
+    ping: { notes: [{ freq: 1047, duration: 0.18 }] },
     connect: {
         interval: 0.05,
         notes: [

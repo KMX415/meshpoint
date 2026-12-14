@@ -10,10 +10,13 @@ class MessagingContacts {
         this._channels = [];
         this._conversations = [];
         this._activeNodeId = null;
+        this._revision = 0;
         this._filter = 'all';
     }
 
     async load(includeOverheard = false) {
+        const revision = ++this._revision;
+        this._changedDuringLoad = false;
         try {
             const [convosRes, channelsRes] = await Promise.all([
                 fetch(includeOverheard
@@ -21,55 +24,35 @@ class MessagingContacts {
                     : '/api/messages/conversations'),
                 fetch('/api/messages/channels'),
             ]);
-            this._conversations = await convosRes.json();
-            this._channels = await channelsRes.json();
+            if (!convosRes.ok) return;
+            const conversations = await convosRes.json();
+            const channels = channelsRes.ok ? await channelsRes.json() : this._channels;
+            if (revision !== this._revision) return;
+            if (this._changedDuringLoad) return this.load(includeOverheard);
+            this._conversations = conversations;
+            this._channels = channels;
             this.render();
         } catch (e) {
             console.error('Failed to load conversations:', e);
         }
     }
 
-    /**
-     * Total unread across DM conversations only. Broadcast/channel
-     * conversations are excluded on purpose (see messaging.js
-     * sidebar-badge comment block) so the sidebar stays a meaningful
-     * "you got a DM" signal instead of a public-channel firehose.
-     */
-    getDmUnreadTotal() {
-        return this._conversations
-            .filter(c => !c.is_broadcast)
-            .reduce((sum, c) => sum + (c.unread_count || 0), 0);
+    unreadDMs() {
+        return this._conversations.filter(c => !c.is_broadcast &&
+            !c.node_id.startsWith('broadcast:') && c.unread_count > 0);
     }
 
-    /**
-     * POST mark-read for a conversation, then zero its local
-     * unread_count and re-render so the per-row badge clears
-     * immediately. Caller is responsible for syncing the sidebar
-     * badge afterward (the panel owns that surface).
-     *
-     * No-op for broadcast conversations: the server still tracks
-     * unread on channel rows but we deliberately don't surface that
-     * in the sidebar today, and clearing it on every channel-row
-     * click would silently flip the server-side state for a feature
-     * we haven't designed yet.
-     */
-    async markConversationRead(nodeId) {
-        if (window.meshpointReadOnly) return;
-        if (!nodeId || nodeId.startsWith('broadcast:')) return;
-        const convo = this._conversations.find(c => c.node_id === nodeId);
-        if (!convo || (convo.unread_count || 0) === 0) return;
-        try {
-            const response = await fetch(
-                `/api/messages/conversation/${encodeURIComponent(nodeId)}/read`,
-                { method: 'POST' },
-            );
-            if (!response.ok) return;
-            convo.unread_count = 0;
-            this.render();
-            if (this._activeNodeId) this.setActive(this._activeNodeId);
-        } catch (e) {
-            console.error('Failed to mark conversation read:', e);
-        }
+    getDmUnreadTotal() {
+        return this.unreadDMs().reduce((sum, c) => sum + c.unread_count, 0);
+    }
+
+    async markConversationRead(nodeId, throughId) {
+        if (window.meshpointReadOnly || !nodeId || !Number.isSafeInteger(throughId) || throughId < 1) return false;
+        const response = await fetch(
+            '/api/messages/conversation/' + encodeURIComponent(nodeId) + '/read?through_id=' + throughId,
+            { method: 'POST' },
+        );
+        return response.ok;
     }
 
     render() {
@@ -179,11 +162,12 @@ class MessagingContacts {
     }
 
     addOrUpdateConversation(msg) {
+        this._changedDuringLoad = true;
         const existing = this._conversations.find(c => c.node_id === msg.node_id);
         if (existing) {
             existing.last_message = msg.text || msg.last_message || '';
             existing.last_timestamp = msg.timestamp || new Date().toISOString();
-            if (msg.direction === 'received' && msg.node_id !== this._activeNodeId) {
+            if (msg.direction === 'received') {
                 existing.unread_count = (existing.unread_count || 0) + 1;
             }
         } else {
@@ -327,12 +311,14 @@ class MessagingContacts {
                 method: 'DELETE',
             });
             if (!res.ok) return;
+            this._revision++;
             this._conversations = this._conversations.filter(c => c.node_id !== convo.node_id);
             if (this._activeNodeId === convo.node_id) {
                 this._activeNodeId = null;
                 this._onSelect(null);
             }
             this.render();
+            this.onDelete?.();
         } catch (e) {
             console.error('Failed to delete conversation:', e);
         }

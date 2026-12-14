@@ -1466,6 +1466,7 @@ def _setup_message_interception(
                     node_name,
                 )
                 ws_payload = {
+                    "id": row_id,
                     "text": text,
                     "node_id": node_id,
                     "node_name": display_name,

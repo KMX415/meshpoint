@@ -226,18 +226,23 @@ class MessageRepository:
         # Prefer latest non-blank node_name so a sent reply (empty name)
         # does not blank the conversation title (javastraat/meshpoint cda45e5).
         rows = await self._db.fetch_all(
-            f"""SELECT node_id,
+            f"""WITH ranked AS (
+                   SELECT id, node_id, protocol, text, timestamp,
+                          ROW_NUMBER() OVER (
+                              PARTITION BY node_id ORDER BY timestamp DESC, id DESC
+                          ) AS position,
+                          SUM(CASE WHEN direction = 'received' AND status != 'read'
+                                   THEN 1 ELSE 0 END) OVER (PARTITION BY node_id) AS unread
+                   FROM messages
+                   {where_clause}
+               )
+               SELECT node_id,
                       (SELECT m2.node_name FROM messages m2
-                        WHERE m2.node_id = messages.node_id
-                          AND m2.node_name != ''
-                        ORDER BY m2.timestamp DESC LIMIT 1) as node_name,
-                      protocol, text, timestamp,
-                      SUM(CASE WHEN direction = 'received'
-                               AND status != 'read' THEN 1 ELSE 0 END) as unread
-               FROM messages
-               {where_clause}
-               GROUP BY node_id
-               ORDER BY MAX(timestamp) DESC"""
+                        WHERE m2.node_id = ranked.node_id AND m2.node_name != ''
+                        ORDER BY m2.timestamp DESC, m2.id DESC LIMIT 1) as node_name,
+                      protocol, text, timestamp, unread
+               FROM ranked WHERE position = 1
+               ORDER BY timestamp DESC, id DESC"""
         )
         return [
             Conversation(
@@ -263,14 +268,14 @@ class MessageRepository:
             rows = await self._db.fetch_all(
                 """SELECT * FROM messages
                    WHERE node_id = ? AND timestamp < ?
-                   ORDER BY timestamp DESC LIMIT ?""",
+                   ORDER BY timestamp DESC, id DESC LIMIT ?""",
                 (node_id, before, limit),
             )
         else:
             rows = await self._db.fetch_all(
                 """SELECT * FROM messages
                    WHERE node_id = ?
-                   ORDER BY timestamp DESC LIMIT ?""",
+                   ORDER BY timestamp DESC, id DESC LIMIT ?""",
                 (node_id, limit),
             )
         messages = [self._row_to_message(r) for r in rows]
@@ -284,13 +289,13 @@ class MessageRepository:
         node_id = f"broadcast:{protocol}:{channel}"
         return await self.get_conversation(node_id, limit)
 
-    async def mark_read(self, node_id: str) -> None:
-        """Mark all received messages in a conversation as read."""
+    async def mark_read(self, node_id: str, through_id: int | None = None) -> None:
+        """Leave messages arriving after the displayed history unread."""
         await self._db.execute(
             """UPDATE messages SET status = 'read'
                WHERE node_id = ? AND direction = 'received'
-               AND status != 'read'""",
-            (node_id,),
+               AND status != 'read' AND (? IS NULL OR id <= ?)""",
+            (node_id, through_id, through_id),
         )
         await self._db.commit()
 
