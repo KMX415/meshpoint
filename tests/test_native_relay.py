@@ -127,6 +127,47 @@ class TestNativeRelay(unittest.IsolatedAsyncioTestCase):
         emitted_id = bytes(called_pkt.payload[8:12])
         self.assertEqual(emitted_id, original[8:12])
 
+    async def test_relay_transmitter_with_zero_low_byte(self):
+        svc = self._build_service()
+        svc._source_node_id = 0x12345600
+        original = _build_packet_bytes()
+        result = await svc.send_raw_relay(original, original=main_origin())
+        self.assertTrue(result.success)
+        packet = svc._wrapper.send.call_args.args[0]
+        self.assertEqual(packet.payload[15], 0xFF)
+        self.assertEqual(bytes(packet.payload[4:8]), original[4:8])
+
+    async def test_relay_node_identifies_current_transmitter(self):
+        svc = self._build_service()
+        original = bytearray(_build_packet_bytes())
+        original[15] = 0x74
+        result = await svc.send_raw_relay(bytes(original), original=main_origin())
+        self.assertTrue(result.success)
+        emitted = bytes(svc._wrapper.send.call_args.args[0].payload)
+        self.assertEqual(emitted[15], svc.source_node_id & 255)
+        self.assertEqual(emitted[16:len(original)], original[16:])
+
+    async def test_relay_changes_only_hop_limit_and_transmitter_across_whole_frame(self):
+        svc = self._build_service()
+        original = bytearray(_build_packet_bytes(hop_limit=5, hop_start=6))
+        original[12] |= 0x18  # Preserve both non-hop flag bits as well as hop_start.
+        original[14] = 0xA7  # A nonzero next-hop marker must survive forwarding.
+        original[15] = (svc.source_node_id + 1) & 0xFF
+        original[16:] = bytes(range(239))  # Exercise the complete maximum-size frame.
+        before = bytes(original)
+        expected = bytearray(before)
+        expected[12] = (before[12] & 0xF8) | 4
+        expected[15] = svc.source_node_id & 0xFF
+
+        self.assertEqual(len(before), 255)
+        result = await svc.send_raw_relay(before, original=main_origin())
+
+        self.assertTrue(result.success)
+        packet = svc._wrapper.send.call_args.args[0]
+        emitted = bytes(packet.payload[:packet.size])
+        self.assertEqual(emitted, bytes(expected))
+        self.assertEqual(bytes(original), before)
+
     async def test_duty_cycle_block_prevents_send(self):
         svc = self._build_service()
         duty = MagicMock()
