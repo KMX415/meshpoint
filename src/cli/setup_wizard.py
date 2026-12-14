@@ -16,6 +16,7 @@ from typing import Optional
 
 import yaml
 
+from src.radio.additional_regions import ADDITIONAL_REGIONS
 from src.cli.hardware_detect import (
     HardwareReport,
     detect_all,
@@ -135,6 +136,8 @@ _REGION_LABELS = {
     "SG_923": "SG_923  (917-925 MHz -- Singapore, SE Asia)",
 }
 
+SUPPORTED_REGIONS.extend(ADDITIONAL_REGIONS)
+_REGION_LABELS.update({r: f"{r}  ({v[0]}-{v[1]} MHz -- {v[3]})" for r, v in ADDITIONAL_REGIONS.items()})
 
 def _step_hardware_detect() -> HardwareReport:
     """Probe for all available hardware."""

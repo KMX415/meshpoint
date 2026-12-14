@@ -1,6 +1,6 @@
-# Additional receive networks (#164 candidate)
+# Additional receive networks (#164)
 
-Experimental work on feat/164-rf-mapping. PR #189 remains outside RC.
+PR #189 brought the receive-only controls into `feat/v0.8.1`.
 Software validation and bounded single-pair hardware results are recorded below.
 Broader reliability and carrier qualification remain incomplete.
 
@@ -78,7 +78,7 @@ POST `/api/config/additional-receive/preview` validates without persistence or h
 PUT `/api/config/additional-receive` validates, atomically saves and returns restart_required.
 Node platforms reject these controls. No new remote-management or MQTT bridge is added.
 
-## Before RC
+## Hardware and isolation checklist
 
 - Test actual standard LongSlow and LongModerate slots with a stock sender, not
   custom frequencies chosen to match the old listener grid.
@@ -163,4 +163,4 @@ cooldown. Eight regression cases failed before the guard was applied.
 
 This follow-up is software validation only. The earlier hardware results apply
 to 16f44ec6; no deployment or RF test was performed for this integration change.
-PR #189 remains outside RC, and #134 remains held.
+The privacy changes in #134 remain separate.

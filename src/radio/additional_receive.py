@@ -16,6 +16,7 @@ from pydantic import (
     model_validator,
 )
 from src.hal.concentrator_config import ChannelConfig, ConcentratorChannelPlan
+from src.radio.additional_regions import ADDITIONAL_REGIONS
 
 # Meshtastic STD/EU868 slot edges, deliberately separate from legacy main defaults.
 BANDS = {
@@ -25,6 +26,10 @@ BANDS = {
     "IN": (865000000, 867000000),
     "KR": (920000000, 923000000),
     "SG_923": (917000000, 925000000),
+    **{
+        region: (round(low * 1_000_000), round(high * 1_000_000))
+        for region, (low, high, _, _) in ADDITIONAL_REGIONS.items()
+    },
 }
 
 

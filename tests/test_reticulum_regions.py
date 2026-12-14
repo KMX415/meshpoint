@@ -13,7 +13,16 @@ class TestReticulumRegions(unittest.TestCase):
         state.init({})
 
     def test_every_supported_region_has_a_profile(self):
-        self.assertEqual(set(SUPPORTED_REGIONS), set(regional.PROFILES))
+        from src.radio.additional_regions import ADDITIONAL_REGIONS
+        self.assertEqual(set(SUPPORTED_REGIONS) - set(ADDITIONAL_REGIONS), set(regional.PROFILES))
+        # Gateway additions do not imply new Reticulum radio profiles.
+        for region in ADDITIONAL_REGIONS:
+            state.init({}, region=region)
+            cfg = state.to_dict()
+            self.assertIsNone(cfg["rnode_frequency_hz"])
+            self.assertFalse(cfg["radio_profile_available"])
+            with self.assertRaises(ValidationError):
+                ReticulumUpdate.model_validate({**cfg, "rnode_enabled": True, "rnode_serial_port": "test-port"})
         bands = {"US": (902, 928), "EU_868": (869.4, 869.65), "ANZ": (915, 928),
                  "IN": (865, 868), "KR": (920, 923), "SG_923": (920, 925)}
         for region, (low, high) in bands.items():

@@ -855,6 +855,8 @@ class TxService:
     def _native_send_error(code: int) -> str:
         if code == -3:
             return "Receive provenance is stale or receive-only"
+        if code == -4:
+            return "Configured TX power exceeds the selected region ceiling"
         if code == -2:
             return "Duty cycle limit reached"
         return f"Native transmission failed or did not complete (HAL code {code})"
@@ -865,6 +867,13 @@ class TxService:
             async with self._native_tx_lock:
                 if trigger is not None and not permits_packet_tx(trigger, self._radio_config):
                     return -3
+                from src.radio.additional_regions import POWER_CEILINGS_DBM, validate_tx_power
+                if self._radio_config and self._radio_config.region in POWER_CEILINGS_DBM:
+                    try:
+                        validate_tx_power(self._radio_config.region, packet.rf_power)
+                    except ValueError as exc:
+                        logger.warning("Native TX rejected: %s", exc)
+                        return -4
                 # Recheck after queueing: another sender may consume the budget.
                 if self._duty and not self._duty.check_budget(airtime_ms):
                     return -2

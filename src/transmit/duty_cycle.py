@@ -20,6 +20,8 @@ DUTY_CYCLE_LIMITS = {
     "IN": 100.0,
     "KR": 100.0,
     "SG_923": 100.0,
+    # Conservative software caps for #173, not regulatory ceilings.
+    "MY_919": 1.0, "JP": 1.0, "TW": 1.0, "TH": 1.0,
 }
 
 # Conservative out-of-the-box cap per region. Sits well under the
@@ -33,6 +35,7 @@ MESHPOINT_DUTY_DEFAULTS = {
     "IN": 1.0,
     "KR": 10.0,
     "SG_923": 10.0,
+    "MY_919": 1.0, "JP": 1.0, "TW": 1.0, "TH": 1.0,
 }
 
 DEFAULT_WINDOW_SECONDS = 3600

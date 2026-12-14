@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from src.radio.additional_regions import ADDITIONAL_REGIONS
+
 
 @dataclass(frozen=True)
 class ModemPreset:
@@ -105,6 +107,8 @@ REGION_DEFAULTS: dict[str, dict] = {
     "KR": {"frequency_mhz": 921.9, "name": "Korea 920"},
     "SG_923": {"frequency_mhz": 923.0, "name": "Singapore 923"},
 }
+
+REGION_DEFAULTS.update({r: {"frequency_mhz": v[2], "name": v[3]} for r, v in ADDITIONAL_REGIONS.items()})
 
 SUPPORTED_REGIONS = list(REGION_DEFAULTS.keys())
 
