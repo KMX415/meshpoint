@@ -67,7 +67,16 @@
     border-radius: var(--radius);
     background: var(--bg-secondary);
 }
-#message-preferences legend { font-weight: 600; color: var(--accent-cyan); padding: 0 6px; }
+/* Keep the accessible group label in the card instead of on its border. */
+#message-preferences legend {
+    float: left;
+    width: 100%;
+    margin: 4px 0 8px;
+    padding: 0;
+    font-weight: 600;
+    color: var(--accent-cyan);
+}
+#message-preferences legend + label { clear: both; }
 #message-preferences label { display: flex; gap: 10px; align-items: center; min-height: 38px; cursor: pointer; }
 #message-preferences input { accent-color: var(--accent-cyan); }
 #message-preferences input[type=range] { min-width: 0; flex: 1; }
