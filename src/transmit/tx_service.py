@@ -118,6 +118,19 @@ class TxService:
         return self._wrapper is not None
 
     @property
+    def serial_dm_enabled(self) -> bool:
+        return bool(
+            self._config and self._config.enabled and self._node_repo
+            and any(getattr(source, "connected", False) for source in self._serial_sources)
+        )
+
+    async def dashboard_meshtastic_enabled(self) -> bool:
+        """A connected meshtasticd bridge may have its radio set to receive only."""
+        if self._meshtasticd_tx is None:
+            return self.meshtastic_enabled
+        return await self._meshtasticd_tx.radio_tx_enabled()
+
+    @property
     def meshcore_enabled(self) -> bool:
         return self._meshcore_tx is not None and self._meshcore_tx.connected
 

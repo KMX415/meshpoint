@@ -144,6 +144,7 @@ class MeshcoreRadioSettings {
             status.textContent =
                 this._pimesh ? 'Saved and verified on PiMesh.' : 'Applied: companion is rebooting; this can take up to a minute.';
             this._api.toast(this._pimesh ? 'MeshCore radio saved' : 'MeshCore radio updated, companion rebooting');
+            window.messagingPanel?._loadStatus();
             await this._api.refresh();
         } else {
             // _api.put toasts Save failed: <detail>; keep it on the card too.

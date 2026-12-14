@@ -27,6 +27,16 @@ class MeshtasticdTxClient:
     def connected(self) -> bool:
         return self._source is not None and self._source.is_running
 
+    async def radio_tx_enabled(self) -> bool:
+        if not self.connected:
+            return False
+        try:
+            ok, state = await asyncio.to_thread(self._source.request_read_radio_state)
+        except Exception:
+            logger.debug("Bridge TX status unavailable", exc_info=True)
+            return False
+        return bool(ok and isinstance(state, dict) and state.get("tx_enabled") is True)
+
     async def send_text(
         self,
         text: str,

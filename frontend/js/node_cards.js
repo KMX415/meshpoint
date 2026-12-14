@@ -19,12 +19,6 @@ class NodeCards {
         this._tracerouteEnabled = false;
         this._nodeinfoEnabled = false;
         this._localNodeId = '';
-        fetch('/api/messages/status').then(r => r.ok ? r.json() : null).then(d => {
-            this._tracerouteEnabled = d?.meshtastic?.traceroute_enabled === true;
-            this._nodeinfoEnabled = d?.meshtastic?.nodeinfo_exchange_enabled === true;
-            if (!this._device) this._localNodeId = this._normalizeId(d?.meshtastic?.node_id);
-            this._render();
-        }).catch(() => {});
         this._searchQuery = '';
         this._sortBy = this._loadSavedSort();
         this._filter = this._loadSavedFilter();
@@ -246,6 +240,18 @@ class NodeCards {
         });
     }
 
+    updateTransmitState(mt) {
+        const enabled = !window.meshpointReadOnly && mt?.enabled === true;
+        const trace = enabled && mt.traceroute_enabled === true;
+        const info = enabled && mt.nodeinfo_exchange_enabled === true;
+        const local = this._device || !mt?.node_id ? this._localNodeId : this._normalizeId(mt.node_id);
+        if (trace === this._tracerouteEnabled && info === this._nodeinfoEnabled && local === this._localNodeId) return;
+        this._tracerouteEnabled = trace;
+        this._nodeinfoEnabled = info;
+        this._localNodeId = local;
+        this._render();
+    }
+
     async _runTraceroute(destination) {
         if (this._traceRunning || !this._tracerouteEnabled || this._isLocal({node_id: destination})) return;
         this._traceRunning = true;
@@ -326,6 +332,10 @@ class NodeCards {
                 dialog.addEventListener('close', () => resolve(false), {once: true});
             });
             if (!confirmed) return;
+            if (!this._tracerouteEnabled) {
+                dialog.close();
+                return;
+            }
             send.disabled = true;
             channel.disabled = true;
             hops.disabled = true;
@@ -421,6 +431,10 @@ class NodeCards {
                 dialog.addEventListener('close', () => resolve(false), {once: true});
             });
             if (!confirmed) return;
+            if (!this._nodeinfoEnabled) {
+                dialog.close();
+                return;
+            }
             send.disabled = true;
             channel.disabled = true;
             hops.disabled = true;

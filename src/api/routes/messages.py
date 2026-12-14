@@ -331,20 +331,23 @@ async def get_contacts():
 
 
 @router.get("/status")
-async def get_status():
+async def get_status(include_name: bool = True):
     mt_status = {"enabled": False, "node_id": "", "traceroute_enabled": False}
     mc_status = {"enabled": False, "connected": False, "companion_name": ""}
 
     if _tx_service:
-        mt_status["enabled"] = _tx_service.meshtastic_enabled
+        mt_status["enabled"] = await _tx_service.dashboard_meshtastic_enabled()
+        mt_status["serial_dm"] = _tx_service.serial_dm_enabled
         mt_status["traceroute_enabled"] = _tx_service.traceroute_enabled
         mt_status["nodeinfo_exchange_enabled"] = _tx_service.nodeinfo_exchange_enabled
         mt_status["node_id"] = f"!{_tx_service.source_node_id:08x}"
-        mc_status["enabled"] = _tx_service.meshcore_enabled
+        mc_status["enabled"] = bool(
+            _tx_service.meshcore_enabled and _meshcore_tx and _meshcore_tx.tx_enabled_provider()
+        )
 
     if _meshcore_tx and _meshcore_tx.connected:
         mc_status["connected"] = True
-        radio = await _meshcore_tx.get_radio_info()
+        radio = await _meshcore_tx.get_radio_info() if include_name else None
         if radio:
             mc_status["companion_name"] = radio.name
 

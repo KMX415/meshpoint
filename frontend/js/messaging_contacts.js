@@ -273,7 +273,7 @@ class MessagingContacts {
                 ? contacts.filter(c => (c.name || '').toLowerCase().includes(filter) || (c.node_id || '').toLowerCase().includes(filter))
                 : contacts;
 
-            filtered.forEach(contact => {
+            filtered.filter(contact => window.messagingPanel.canSend(contact)).forEach(contact => {
                 const item = document.createElement('div');
                 item.className = 'msg-contact';
                 const pClass = contact.protocol === 'meshcore' ? 'msg-contact__protocol--mc' : 'msg-contact__protocol--mt';
@@ -282,6 +282,7 @@ class MessagingContacts {
                     <span class="msg-contact__protocol ${pClass}">${contact.protocol === 'meshcore' ? 'MC' : 'MT'}</span>
                 `;
                 item.addEventListener('click', () => {
+                    if (!window.messagingPanel.canSend(contact)) return;
                     overlay.remove();
                     this._onSelect({
                         node_id: contact.node_id,

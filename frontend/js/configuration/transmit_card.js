@@ -106,6 +106,7 @@ class TransmitConfigCard {
             return;
         }
         this._setStatus('success', 'Saved.');
+        window.messagingPanel?._loadStatus();
         this._api.signalRestart('Transmit settings updated.');
     }
 

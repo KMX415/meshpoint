@@ -12,6 +12,7 @@ class MessagingPanel {
         this._activeConvo = null;
         this._monitorMode = false;
         this._txStatus = null;
+        this._statusRevision = 0;
     }
 
     init() {
@@ -37,7 +38,7 @@ class MessagingPanel {
                                     <circle cx="12" cy="12" r="2.5"/>
                                 </svg>
                             </button>
-                            <button class="msg-pill-btn msg-pill-btn--accent" id="msg-new-btn" type="button">
+                            <button class="msg-pill-btn msg-pill-btn--accent" id="msg-new-btn" disabled type="button">
                                 <span aria-hidden="true">＋</span> New
                             </button>
                         </div>
@@ -60,7 +61,7 @@ class MessagingPanel {
         this._chat = new MessagingChat(chatEl, (text, convo) => this._onSendMessage(text, convo));
 
         document.getElementById('msg-new-btn').addEventListener('click', () => {
-            this._contacts.openContactPicker();
+            if (this.canStartConversation()) this._contacts.openContactPicker();
         });
 
         document.getElementById('msg-monitor-btn').addEventListener('click', () => {
@@ -92,6 +93,7 @@ class MessagingPanel {
         this._setupWebSocket();
         const refresh = () => {
             if (document.hidden || !document.hasFocus()) return;
+            this._loadStatus();
             this._loadInitialConversations();
             this._scheduleRead();
         };
@@ -106,6 +108,7 @@ class MessagingPanel {
 
     onActivated() {
         if (!this._initialized) this.init();
+        this._loadStatus();
         this._loadInitialConversations();
         if (this._followOnReturn) {
             this._chat._scrollToBottom();
@@ -175,7 +178,7 @@ class MessagingPanel {
     }
 
     async _onSendMessage(text, convo) {
-        if (window.meshpointReadOnly) return;
+        if (!this.canSend(convo)) return;
         const isBroadcast = convo.is_broadcast || (convo.node_id || '').startsWith('broadcast:');
         const destination = isBroadcast ? 'broadcast' : convo.node_id;
 
@@ -233,7 +236,12 @@ class MessagingPanel {
         window.concentratorWS.on('message_repeats', (data) => {
             this._chat.updateMeshcoreFeedback(data);
         });
+        window.concentratorWS.on('disconnected', () => {
+            this._statusRevision++;
+            this._applyStatus(null);
+        });
         window.concentratorWS.on('connected', () => {
+            this._loadStatus();
             this._loadInitialConversations();
             if (this._activeConvo) {
                 this._chat.refreshHistory();
@@ -294,15 +302,40 @@ class MessagingPanel {
         });
     }
 
+    canSend(target) {
+        if (window.meshpointReadOnly || !target || target.node_id?.includes(':unmapped:')) return false;
+        const mt = this._txStatus?.meshtastic;
+        const mc = this._txStatus?.meshcore;
+        if (target.protocol === 'meshcore') return mc?.enabled === true && mc.connected === true;
+        if (target.protocol !== 'meshtastic') return false;
+        if (mt?.enabled === true && mt.node_id) return true;
+        // Serial sticks can still serve direct messages without a concentrator.
+        return !!target.node_id && !target.is_broadcast && !target.node_id.startsWith('broadcast:') &&
+            mt?.serial_dm === true;
+    }
+
+    canStartConversation() {
+        return this.canSend({protocol: 'meshtastic'}) || this.canSend({protocol: 'meshcore'}) ||
+            (!window.meshpointReadOnly && this._txStatus?.meshtastic?.serial_dm === true);
+    }
+
     async _loadStatus() {
+        const revision = ++this._statusRevision;
+        let status = null;
         try {
-            const res = await fetch('/api/messages/status');
-            const status = await res.json();
-            this._txStatus = status;
-            this._renderTxBanner(status);
-        } catch (e) {
-            this._renderTxBanner(null);
-        }
+            const res = await fetch('/api/messages/status?include_name=false', {cache: 'no-store'});
+            if (res.ok) status = await res.json();
+        } catch { /* Keep history available while TX status is unknown. */ }
+        if (revision === this._statusRevision) this._applyStatus(status);
+    }
+
+    _applyStatus(status) {
+        this._txStatus = status;
+        const button = document.getElementById('msg-new-btn');
+        if (button) button.disabled = !this.canStartConversation();
+        this._chat?.updateTransmitState?.();
+        this._renderTxBanner(status);
+        this.onTransmitChange?.(status);
     }
 
     _renderTxBanner(status) {
@@ -319,11 +352,10 @@ class MessagingPanel {
         const mt = status.meshtastic || {};
         const mc = status.meshcore || {};
 
-        if (!mt.enabled && !mc.connected) {
+        if (!mt.enabled && !mt.serial_dm && !(mc.enabled && mc.connected)) {
             banner.style.display = 'block';
             banner.className = 'msg-tx-banner msg-tx-banner--warn';
-            // Credit: javastraat/meshpoint a9b89eb
-            banner.innerHTML = 'TX not configured. <a href="#/configuration/transmit">Open Transmit settings</a> to enable.';
+            banner.textContent = 'Receive only. No transmitter is currently available.';
             return;
         }
 
