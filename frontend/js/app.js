@@ -171,6 +171,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     const nodeDrawer = new NodeDrawer('node-drawer', {
         isLocal: node => nodeCards._isLocal(node),
+        canSendMessage: node => window.messagingPanel?.canSend(node),
         onSendMessage: (node) => _openMessagingForNode(node),
         canNodeInfo: (node) => !window.meshpointReadOnly && nodeCards._nodeinfoEnabled && !nodeCards._isLocal(node),
         onNodeInfo: (node) => nodeCards._runNodeInfo(node.node_id),
@@ -194,6 +195,14 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     const nodeCards = new NodeCards('node-list', (node) => nodeDrawer.open(node));
 
+    if (window.messagingPanel) {
+        window.messagingPanel.onTransmitChange = status => {
+            nodeCards.updateTransmitState(status?.meshtastic);
+            nodeDrawer.refreshActions();
+        };
+        nodeCards.updateTransmitState(window.messagingPanel._txStatus?.meshtastic);
+    }
+
     const backdrop = document.getElementById('node-backdrop');
     if (backdrop) {
         backdrop.addEventListener('click', () => {
@@ -205,6 +214,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const origOpen = nodeDrawer.open.bind(nodeDrawer);
     nodeDrawer.open = async (node) => {
         if (backdrop) backdrop.classList.add('nd-backdrop--visible');
+        window.messagingPanel?._loadStatus();
         await origOpen(node);
     };
     const origClose = nodeDrawer.close.bind(nodeDrawer);

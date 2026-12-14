@@ -158,7 +158,7 @@ test('local drawer never fetches stale history or offers self-directed requests'
         children: [], appendChild(el) { this.children.push(el); }, addEventListener() {},
     });
     f.load('node_drawer.js');
-    const drawer = vm.runInContext('new NodeDrawer("drawer", {isLocal: n => n.node_id === "1234abcd", onTraceroute() {}, canTraceroute: () => true, onNodeInfo() {}, canNodeInfo: () => true})', f.context);
+    const drawer = vm.runInContext('new NodeDrawer("drawer", {isLocal: n => n.node_id === "1234abcd", canSendMessage: () => true, onTraceroute() {}, canTraceroute: () => true, onNodeInfo() {}, canNodeInfo: () => true})', f.context);
     const node = {node_id:'1234abcd', protocol:'meshtastic', has_position:true};
     assert.deepEqual(Array.from(drawer._buildActions(node).children, b => b.textContent), ['View on Map']);
     assert.equal(drawer._buildActions({...node, has_position:false}).children.length, 0);

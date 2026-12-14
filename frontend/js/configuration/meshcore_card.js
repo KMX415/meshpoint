@@ -122,10 +122,12 @@ class MeshcoreConfigCard {
 
         const mc = (config && config.meshcore) || {};
         if (!mc.connected) {
+            this._advertEnabled = false;
             this._renderOffline(config);
             if (this._radioSettings) this._radioSettings.clear();
             return;
         }
+        this._advertEnabled = !window.meshpointReadOnly && (!pimesh || mc.tx_enabled === true);
         this._renderOnline(mc);
         if (this._radioSettings) this._radioSettings.render(mc, config);
     }
@@ -226,7 +228,7 @@ class MeshcoreConfigCard {
                     automatically after save with the checkbox below.
                 </p>
                 <label class="cfg-field cfg-field--toggle">
-                    <input type="checkbox" data-mc-name-advert checked>
+                    <input type="checkbox" data-mc-name-advert ${this._advertEnabled ? 'checked' : 'disabled'}>
                     <span class="cfg-field__label">
                         Send advert after save
                     </span>
@@ -288,7 +290,7 @@ class MeshcoreConfigCard {
                         type="button" data-mc-save>
                     Save Channels
                 </button>
-                <button class="terminal-button" type="button" data-mc-advert>
+                <button class="terminal-button" type="button" data-mc-advert ${this._advertEnabled ? '' : 'disabled'}>
                     Send Advert
                 </button>
                 <button class="terminal-button" type="button" data-mc-refresh>
@@ -466,6 +468,7 @@ class MeshcoreConfigCard {
     }
 
     async _sendAdvert(button) {
+        if (!this._advertEnabled || window.meshpointReadOnly) return;
         button.disabled = true;
         try {
             const result = await this._api.post('/api/messages/advert', {});
@@ -521,7 +524,7 @@ class MeshcoreConfigCard {
         // advert packet, so a rename without a follow-up advert leaves
         // every neighbor seeing the old name until the next periodic
         // beacon (which on MeshCore is operator-driven, not automatic).
-        if (advertEl && advertEl.checked) {
+        if (this._advertEnabled && !window.meshpointReadOnly && advertEl && advertEl.checked) {
             try {
                 const advertRes = await this._api.post(
                     '/api/messages/advert',

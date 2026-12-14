@@ -51,7 +51,7 @@ class RadioNodeInfoCard {
             </a>
             <div class="r-card__actions">
                 <button type="button" class="r-btn r-btn--secondary"
-                        id="r-ni-send-now">Send Now</button>
+                        id="r-ni-send-now" disabled>Send Now</button>
             </div>
         `;
         this._wire();
@@ -72,7 +72,8 @@ class RadioNodeInfoCard {
     }
 
     async _sendNow() {
-        if (window.meshpointReadOnly) return;
+        if (!this._canBroadcast()) return;
+        this._sending = true;
         const sendBtn = this._root.querySelector('#r-ni-send-now');
         if (sendBtn) sendBtn.disabled = true;
         try {
@@ -85,14 +86,26 @@ class RadioNodeInfoCard {
                 this._api.toast(`Send failed: ${result.error || 'unknown'}`);
             }
         } finally {
-            if (sendBtn) sendBtn.disabled = false;
+            this._sending = false;
+            this._updateSendButton();
         }
+    }
+
+    _canBroadcast() {
+        return !window.meshpointReadOnly && this._saved.running && this._txEnabled && !this._sending;
+    }
+
+    _updateSendButton() {
+        const button = this._root.querySelector('#r-ni-send-now');
+        if (button) button.disabled = !this._canBroadcast();
     }
 
     render(config) {
         const ni = config.nodeinfo || {};
         this._saved.interval_minutes = ni.interval_minutes || 0;
-        this._saved.running = !!ni.running;
+        this._saved.running = ni.running === true;
+        this._txEnabled = config.transmit?.enabled === true;
+        this._updateSendButton();
         this._saved.last_sent_at = _parseTimestamp(ni.last_sent_at);
         this._saved.next_due_at = _parseTimestamp(ni.next_due_at);
         this._zeroSince = null;

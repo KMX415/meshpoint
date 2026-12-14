@@ -6,6 +6,7 @@ class NodeDrawer {
     constructor(drawerId, options = {}) {
         this._drawer = document.getElementById(drawerId);
         this._localCheck = options.isLocal;
+        this._canSendMessage = options.canSendMessage || (() => false);
         this._onSendMessage = options.onSendMessage || null;
         this._onNodeInfo = options.onNodeInfo || null;
         this._canNodeInfo = options.canNodeInfo || (() => false);
@@ -140,16 +141,22 @@ class NodeDrawer {
         body.appendChild(this._buildPositionSection(n));
     }
 
+    refreshActions() {
+        if (!this._currentNode) return;
+        this._drawer.querySelector('.nd-actions')?.replaceWith(this._buildActions(this._currentNode));
+    }
+
     _buildActions(n) {
         const div = document.createElement('div');
         div.className = 'nd-actions';
 
         const local = this._isLocal(n);
-        if (!local) {
+        if (!local && this._canSendMessage?.(n)) {
             const msgBtn = document.createElement('button');
             msgBtn.className = 'nd-action-btn nd-action-btn--primary';
             msgBtn.textContent = 'Send Message';
             msgBtn.addEventListener('click', () => {
+                if (!this._canSendMessage(n)) return;
                 if (this._onSendMessage) this._onSendMessage(n);
                 this.close();
             });

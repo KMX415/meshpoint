@@ -74,12 +74,8 @@ class MessagingChat {
         this._messagesEl.innerHTML = '';
         this._lastDayKey = null;
         this._container.classList.remove('msg-chat--empty');
-        this._input.disabled = isUnmapped || !!window.meshpointReadOnly;
-        this._sendBtn.disabled = isUnmapped || !!window.meshpointReadOnly;
-        this._input.placeholder = isUnmapped
-            ? "Can't reply: no matching local channel"
-            : 'Type a message…';
-        if (!isUnmapped && !window.meshpointReadOnly) this._input.focus();
+        this.updateTransmitState();
+        if (!this._input.disabled) this._input.focus();
         this._loadMessages();
     }
 
@@ -321,9 +317,21 @@ class MessagingChat {
         });
     }
 
+    updateTransmitState() {
+        const convo = this._conversation;
+        if (!convo) return;
+        const disabled = !window.messagingPanel.canSend(convo);
+        this._input.disabled = disabled;
+        this._sendBtn.disabled = disabled;
+        this._input.placeholder = !disabled ? 'Type a message…'
+            : convo.node_id?.includes(':unmapped:') ? "Can't reply: no matching local channel"
+            : window.meshpointReadOnly ? 'Read-only access'
+            : convo.protocol === 'meshcore' ? 'MeshCore TX unavailable' : 'Meshtastic TX unavailable';
+    }
+
     _handleSend() {
         const text = this._input.value.trim();
-        if (!text || !this._conversation) return;
+        if (!text || !window.messagingPanel.canSend(this._conversation)) return;
 
         this._input.value = '';
         this._onSend(text, this._conversation);

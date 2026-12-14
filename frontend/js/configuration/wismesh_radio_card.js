@@ -300,6 +300,7 @@ class WismeshRadioCard {
         }
         this._setStatus(this._statusEl, 'Saved to meshtasticd.', 'success');
         this._api.toast('Meshtastic radio saved');
+        window.messagingPanel?._loadStatus();
         await this._api.refresh();
     }
 
