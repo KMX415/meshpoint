@@ -10,7 +10,7 @@ import asyncio
 import logging
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
 from src.api.auth.dependencies import require_admin
@@ -202,10 +202,14 @@ async def get_conversation(
 @router.post("/conversation/{node_id:path}/read")
 async def mark_conversation_read(
     node_id: str, _claims: SessionClaims = Depends(require_admin),
+    through_id: Optional[int] = Query(None, ge=1),
 ):
     if _message_repo is None:
         raise HTTPException(503, "Message storage not available")
-    await _message_repo.mark_read(node_id)
+    if through_id is None:
+        await _message_repo.mark_read(node_id)
+    else:
+        await _message_repo.mark_read(node_id, through_id)
     return {"status": "ok"}
 
 

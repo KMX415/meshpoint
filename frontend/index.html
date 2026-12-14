@@ -29,6 +29,7 @@
     <link rel="stylesheet" href="css/node_cards.css" />
     <link rel="stylesheet" href="css/node_drawer.css" />
     <link rel="stylesheet" href="css/messaging.css" />
+    <link rel="stylesheet" href="css/message_notifications.css" />
     <link rel="stylesheet" href="css/messaging_tx_status.css" />
     <link rel="stylesheet" href="css/radio.css" />
     <link rel="stylesheet" href="css/radio_cards.css" />
@@ -200,6 +201,7 @@
                         <ul class="sidebar__sublist">
                             <li class="sidebar__subitem"><a href="#/settings/updates" class="sidebar__link" data-route="settings/updates"><span class="sidebar__label">Updates</span><span class="sidebar__badge sidebar__badge--update" data-badge-for="settings/updates" style="display:none"></span></a></li>
                             <li class="sidebar__subitem" data-requires-section="settings.plugins"><a href="#/settings/plugins" class="sidebar__link" data-route="settings/plugins"><span class="sidebar__label">Plugins</span></a></li>
+                            <li class="sidebar__subitem"><a href="#/settings/notifications" class="sidebar__link" data-route="settings/notifications"><span class="sidebar__label">Notifications</span></a></li>
                             <li class="sidebar__subitem" data-requires-section="settings.themes"><a href="#/settings/themes" class="sidebar__link" data-route="settings/themes"><span class="sidebar__label">Themes</span></a></li>
                             <li class="sidebar__subitem"><a href="#/settings/auth" class="sidebar__link" data-route="settings/auth"><span class="sidebar__label">Auth</span></a></li>
                             <li class="sidebar__subitem" data-requires-section="settings.dangerous"><a href="#/settings/dangerous" class="sidebar__link" data-route="settings/dangerous"><span class="sidebar__label">System</span></a></li>
@@ -293,7 +295,17 @@
                 </div>
                 <div class="topbar__group topbar__group--serial" id="topbar-serial-group" hidden></div>
                 <div class="topbar__spacer" aria-hidden="true"></div>
+                <button id="message-inbox" class="topbar-action" type="button" aria-label="Messages" title="Messages">
+                    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                        <rect x="2" y="4" width="20" height="16" rx="3"/><path d="m3 6 9 7 9-7"/>
+                    </svg>
+                    <span hidden></span>
+                </button>
                 <div class="topbar-actions" role="toolbar" aria-label="Quick actions"></div>
+                <aside id="message-popup" hidden aria-label="Incoming message">
+                    <button type="button" data-view><strong role="status"></strong><span></span><b>View message</b></button>
+                    <button type="button" data-dismiss aria-label="Dismiss notification">&times;</button>
+                </aside>
             </header>
             <section class="section section--active" data-section="dashboard">
                 <main class="dashboard">
@@ -612,6 +624,32 @@
                     </article>
                 </div>
             </section>
+            <section class="section" data-section="settings/notifications" style="display:none">
+                <form id="message-preferences" autocomplete="off">
+                    <h2>Message notifications</h2>
+                    <p>Saved in this browser. Keep the dashboard open to receive alerts.</p>
+                    <fieldset>
+                        <legend>Dashboard popups</legend>
+                        <label><input type="checkbox" name="dmPopup"> Direct messages</label>
+                        <label><input type="checkbox" name="channelPopup"> Channel messages</label>
+                        <label><input type="checkbox" name="preview"> Show message text in popups</label>
+                        <p>Unread counts always show direct messages only.</p>
+                    </fieldset>
+                    <fieldset>
+                        <legend>Message sounds</legend>
+                        <label><input type="checkbox" name="sound"> Enable message sounds</label>
+                        <label><input type="checkbox" name="dmSound"> Direct messages</label>
+                        <label><input type="checkbox" name="channelSound"> Channel messages</label>
+                        <label><input type="checkbox" name="background"> Only when this tab or window is unfocused</label>
+                        <label>Tone <select name="tone"><option value="chime">Soft chime</option><option value="double">Double beep</option><option value="ping">Ping</option></select></label>
+                        <label>Volume <input type="range" min="0" max="100" name="volume"><output></output></label>
+                        <label>Minimum time between sounds <select name="cooldown"><option value="0">Off</option><option value="5">5 seconds</option><option value="10">10 seconds</option><option value="30">30 seconds</option><option value="60">1 minute</option></select></label>
+                        <button type="button">Test sound</button>
+                        <p>Browsers may require a click on the dashboard before playing audio. Connection sounds are separate.</p>
+                    </fieldset>
+                    <p role="status"></p>
+                </form>
+            </section>
             <section class="section" data-section="settings/themes" style="display:none">
                 <div id="settings-themes-panel" class="theme-editor">
                     <header class="theme-editor__head">
@@ -891,6 +929,7 @@
         })();
     </script>
 
+
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
     <script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
     <script src="js/websocket_client.js"></script>
@@ -911,6 +950,7 @@
     <script src="js/simple_packet_feed.js"></script>
     <script src="js/messaging_contacts.js"></script>
     <script src="js/messaging_chat.js"></script>
+    <script src="js/message_notifications.js"></script>
     <script src="js/messaging.js"></script>
     <script src="js/radio_channels.js"></script>
     <script src="js/radio_status_card.js"></script>

@@ -9,6 +9,7 @@ class MessagingChat {
         this._onSend = onSend;
         this._conversation = null;
         this._messages = [];
+        this._generation = 0;
         this._loading = false;
         this._allLoaded = false;
         this._lastDayKey = null;
@@ -18,6 +19,8 @@ class MessagingChat {
 
     clearChat() {
         this._closePaths?.();
+        this._generation++;
+        this._loading = false;
         this._conversation = null;
         this._messages = [];
         this._allLoaded = false;
@@ -35,6 +38,8 @@ class MessagingChat {
 
     setConversation(convo) {
         this._closePaths?.();
+        this._generation++;
+        this._loading = false;
         this._conversation = convo;
         this._messages = [];
         this._allLoaded = false;
@@ -78,10 +83,28 @@ class MessagingChat {
         this._loadMessages();
     }
 
-    addMessage(msg) {
+    refreshHistory() {
+        // A reconnect must not focus the composer or discard an unsent draft.
+        this._generation++;
+        this._loading = false;
+        this._allLoaded = false;
+        this._loadMessages(true);
+    }
+
+    atBottom() {
+        const el = this._messagesEl;
+        return el.clientHeight > 0 && el.scrollHeight - el.scrollTop - el.clientHeight < 8;
+    }
+
+    latestReceived() {
+        return this._messages.reduce((id, m) =>
+            m.direction === 'received' && Number.isSafeInteger(m.id) ? Math.max(id, m.id) : id, 0);
+    }
+
+    addMessage(msg, follow = true) {
         this._messages.push(msg);
         this._appendBubble(msg);
-        this._scrollToBottom();
+        if (follow) this._scrollToBottom();
     }
 
     addOptimisticMessage(text, protocol) {
@@ -161,14 +184,21 @@ class MessagingChat {
         this.clearChat();
     }
 
-    async _loadMessages() {
+    async _loadMessages(refresh = false) {
         if (!this._conversation || this._loading) return;
+        const generation = this._generation;
+        const existing = refresh ? this._messages.length : 0;
         this._loading = true;
 
         try {
             const nodeId = encodeURIComponent(this._conversation.node_id);
             const res = await fetch(`/api/messages/conversation/${nodeId}?limit=50`);
+            if (!res.ok) return;
             const messages = await res.json();
+            if (generation !== this._generation) return;
+            // Retain arrivals while history was in flight, without duplicating rows.
+            const ids = new Set(messages.map(m => m.id));
+            messages.push(...this._messages.slice(existing).filter(m => !ids.has(m.id)));
             this._messages = messages;
 
             this._messagesEl.innerHTML = '';
@@ -181,13 +211,11 @@ class MessagingChat {
 
             if (messages.length < 50) this._allLoaded = true;
 
-            if (!window.meshpointReadOnly) {
-                await fetch(`/api/messages/conversation/${nodeId}/read`, { method: 'POST' });
-            }
+            this.onDisplayed?.();
         } catch (e) {
             console.error('Failed to load messages:', e);
         } finally {
-            this._loading = false;
+            if (generation === this._generation) this._loading = false;
         }
     }
 
@@ -342,6 +370,7 @@ class MessagingChat {
         });
 
         this._messagesEl.addEventListener('scroll', () => {
+            if (this.atBottom()) this.onDisplayed?.();
             if (this._messagesEl.scrollTop === 0 && !this._allLoaded) {
                 this._loadOlderMessages();
             }
@@ -516,6 +545,7 @@ class MessagingChat {
     async _loadOlderMessages() {
         if (!this._conversation || this._loading || this._allLoaded) return;
         if (this._messages.length === 0) return;
+        const generation = this._generation;
         this._loading = true;
 
         try {
@@ -525,6 +555,7 @@ class MessagingChat {
                 `/api/messages/conversation/${nodeId}?limit=50&before=${oldest.timestamp}`
             );
             const older = await res.json();
+            if (generation !== this._generation) return;
             if (older.length === 0) {
                 this._allLoaded = true;
                 return;
@@ -558,7 +589,7 @@ class MessagingChat {
         } catch (e) {
             console.error('Failed to load older messages:', e);
         } finally {
-            this._loading = false;
+            if (generation === this._generation) this._loading = false;
         }
     }
 

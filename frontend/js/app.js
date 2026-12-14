@@ -57,7 +57,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             'configuration/meshcore',
             'configuration/serial',
             'configuration/firmware',
-            'settings/updates', 'settings/auth', 'settings/dangerous', 'settings/themes', 'settings/plugins',
+            'settings/updates', 'settings/auth', 'settings/dangerous', 'settings/themes', 'settings/plugins', 'settings/notifications',
         ],
     });
     const sidebar = new SidebarController({ router, identity });
@@ -94,6 +94,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             else panel?.hide?.();
         });
     }
+    window.messagingPanel?.init();
     router.start();
 
     const logoFrame = document.getElementById('sidebar-logo-frame');

@@ -36,6 +36,23 @@ class TestMessageRepository(unittest.TestCase):
     def tearDown(self):
         _run(self.db.disconnect())
 
+    def test_read_boundary_preserves_later_arrival_and_other_conversations(self):
+        def receive(peer, packet):
+            return _run(self.repo.save_received(
+                text="synthetic", node_id=peer, node_name="Test", protocol="meshcore",
+                packet_id=packet,
+            ))[0]
+
+        receive("other", "first")
+        displayed = receive("peer", "second")
+        receive("peer", "third")
+        _run(self.repo.mark_read("peer", displayed))
+        counts = {c.node_id: c.unread_count for c in _run(self.repo.get_conversations())}
+        self.assertEqual(counts, {"other": 1, "peer": 1})
+        _run(self.repo.mark_read("peer"))
+        counts = {c.node_id: c.unread_count for c in _run(self.repo.get_conversations())}
+        self.assertEqual(counts, {"other": 1, "peer": 0})
+
     def test_save_sent(self):
         row_id = _run(self.repo.save_sent(
             text="hello",
@@ -156,6 +173,8 @@ class TestMessageRepository(unittest.TestCase):
             node_name="", protocol="meshtastic",
         ))
 
+        # A rapid reply can share a clock tick with the inbound message.
+        _run(self.db.execute("UPDATE messages SET timestamp = ?", ("2026-01-01T00:00:00",)))
         convos = _run(self.repo.get_conversations())
         convo = next(c for c in convos if c.node_id == node_id)
         self.assertEqual(convo.node_name, "PD2EMC Meshtastic Tag")

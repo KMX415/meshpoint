@@ -86,7 +86,20 @@ class MessagingPanel {
             });
         });
 
+        this._alerts = new MessageNotifications(convo => this._openInbox(convo));
+        this._contacts.onDelete = () => this._syncSidebarBadge();
+        this._chat.onDisplayed = () => this._scheduleRead();
         this._setupWebSocket();
+        const refresh = () => {
+            if (document.hidden || !document.hasFocus()) return;
+            this._loadInitialConversations();
+            this._scheduleRead();
+        };
+        window.addEventListener('focus', refresh);
+        document.addEventListener('visibilitychange', refresh);
+        window.addEventListener('storage', e => {
+            if (e.key === 'meshpoint:messages:read') this._loadInitialConversations();
+        });
         this._loadInitialConversations();
         this._loadStatus();
     }
@@ -94,11 +107,54 @@ class MessagingPanel {
     onActivated() {
         if (!this._initialized) this.init();
         this._loadInitialConversations();
+        if (this._followOnReturn) {
+            this._chat._scrollToBottom();
+            this._followOnReturn = false;
+        }
+        this._scheduleRead();
     }
 
     async _loadInitialConversations() {
         await this._contacts.load(this._monitorMode);
         this._syncSidebarBadge();
+    }
+
+    _openInbox(convo) {
+        const unread = this._contacts.unreadDMs();
+        const target = convo || (unread.length === 1 ? unread[0] : null);
+        window.sidebar._router.navigate('messages');
+        document.querySelector('#messaging-panel [data-filter="all"]')?.click();
+        this._contacts.setActive(target?.node_id || null);
+        this._onConversationSelected(target);
+    }
+
+    _viewing(nodeId) {
+        return !!nodeId && this._activeConvo?.node_id === nodeId &&
+            window.sidebar._router.currentRoute() === 'messages' &&
+            !document.hidden && document.hasFocus() && this._chat.atBottom();
+    }
+
+    _scheduleRead() {
+        if (this._frame || window.meshpointReadOnly) return;
+        this._frame = requestAnimationFrame(async () => {
+            this._frame = null;
+            const id = this._activeConvo?.node_id;
+            if (!this._viewing(id) || this._chat._loading) return;
+            const through = this._chat.latestReceived();
+            if (!through || this._readThrough === through) return;
+            this._readThrough = through;
+            try {
+                if (!await this._contacts.markConversationRead(id, through)) {
+                    this._readThrough = null;
+                    return;
+                }
+                this._alerts.dismiss(id, through);
+                try { localStorage.setItem('meshpoint:messages:read', String(Date.now())); } catch {}
+                await this._loadInitialConversations();
+            } catch {
+                this._readThrough = null;
+            }
+        });
     }
 
     openConversation(convo) {
@@ -107,6 +163,7 @@ class MessagingPanel {
     }
 
     _onConversationSelected(convo) {
+        this._followOnReturn = false;
         if (!convo) {
             this._activeConvo = null;
             this._chat.clearChat();
@@ -115,13 +172,6 @@ class MessagingPanel {
         this._activeConvo = convo;
         this._chat.setConversation(convo);
         this._contacts.setActive(convo.node_id);
-
-        // Opening a DM means the user has read it: clear server-side
-        // status, drop the per-row badge, and recompute the sidebar
-        // total. Broadcast/channel conversations skip mark-read by
-        // design (see MessagingContacts.markConversationRead).
-        Promise.resolve(this._contacts.markConversationRead(convo.node_id))
-            .then(() => this._syncSidebarBadge());
     }
 
     async _onSendMessage(text, convo) {
@@ -183,20 +233,27 @@ class MessagingPanel {
         window.concentratorWS.on('message_repeats', (data) => {
             this._chat.updateMeshcoreFeedback(data);
         });
+        window.concentratorWS.on('connected', () => {
+            this._loadInitialConversations();
+            if (this._activeConvo) {
+                this._chat.refreshHistory();
+                this._followOnReturn = window.sidebar._router.currentRoute() !== 'messages';
+            }
+        });
         window.concentratorWS.on('message_received', (data) => {
+            if (!data.node_id || !this._alerts.accept(data)) return;
             const isOverheard = data.direction === 'overheard';
 
             if (isOverheard && !this._monitorMode) {
                 return;
             }
 
-            const isViewingThisConvo =
-                this._activeConvo && data.node_id === this._activeConvo.node_id;
-            if (isViewingThisConvo) {
+            const viewing = this._viewing(data.node_id);
+            if (data.node_id === this._activeConvo?.node_id) {
                 const chParts = (data.node_id || '').split(':');
                 const chIdx = chParts.length >= 3 ? parseInt(chParts[2], 10) || 0 : 0;
                 const msg = {
-                    id: Date.now(),
+                    id: data.id,
                     direction: data.direction || 'received',
                     text: data.text,
                     node_id: data.node_id,
@@ -211,30 +268,14 @@ class MessagingPanel {
                 };
                 if (data.rssi != null) msg.rssi = data.rssi;
                 if (data.snr != null) msg.snr = data.snr;
-                this._chat.addMessage(msg);
-
-                // Server still has this row marked unread until the
-                // explicit mark-read POST fires, so a future page
-                // refresh would show a stale badge for a message we
-                // already read live in front of the user. Push
-                // through here too. addOrUpdateConversation below
-                // already skips the local unread bump when the
-                // node_id matches the active conversation.
-                Promise.resolve(this._contacts.markConversationRead(data.node_id))
-                    .then(() => this._syncSidebarBadge());
+                const away = window.sidebar._router.currentRoute() !== 'messages';
+                this._chat.addMessage(msg, away || this._chat.atBottom());
+                if (away) this._followOnReturn = true;
+                this._scheduleRead();
             }
             this._contacts.addOrUpdateConversation(data);
-
-            // Sidebar Messages badge derives from the per-conversation
-            // unread counts that MessagingContacts maintains (seeded
-            // from the server's read-state aware
-            // /api/messages/conversations response on load, kept fresh
-            // by addOrUpdateConversation here). DM-vs-broadcast
-            // filtering happens inside getDmUnreadTotal because
-            // public/broadcast channels are routinely spammy on real
-            // meshes and we want this badge to stay a meaningful "you
-            // got a DM" signal, not a public-channel firehose.
             this._syncSidebarBadge();
+            if (!viewing && data.direction === 'received') this._alerts.notify(data);
         });
 
         window.concentratorWS.on('message_updated', (data) => {
@@ -305,6 +346,7 @@ class MessagingPanel {
      * received, conversation marked read.
      */
     _syncSidebarBadge() {
+        this._alerts?.setCount(this._contacts.getDmUnreadTotal());
         const badge = document.getElementById('msg-unread-badge');
         if (!badge) return;
         const total = this._contacts ? this._contacts.getDmUnreadTotal() : 0;
