@@ -78,6 +78,7 @@ class RadioSettings {
                         <div id="r-card-identity"></div>
                     </div>
                     <div id="r-card-config"></div>
+                    <div id="r-card-diagnostics" hidden></div>
                     <div id="r-card-nodeinfo"></div>
                     <div id="r-card-channels"></div>
                     <div id="r-card-companion"></div>
@@ -106,6 +107,10 @@ class RadioSettings {
         const radioConfig = new RadioConfigCard(api);
         radioConfig.mount(document.getElementById('r-card-config'));
         this._cards.push(radioConfig);
+
+        const diagnostics = new ConcentratorChannels();
+        diagnostics.mount(document.getElementById('r-card-diagnostics'));
+        this._cards.push(diagnostics);
 
         const nodeinfo = new RadioNodeInfoCard(api);
         nodeinfo.mount(document.getElementById('r-card-nodeinfo'));

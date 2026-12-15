@@ -363,6 +363,19 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     app.include_router(stats_routes.router, dependencies=protected)
     app.include_router(rf_routes.router, dependencies=protected)
 
+    @app.get("/api/concentrator/channels")
+    async def concentrator_channels(claims=Depends(require_auth)):
+        if "concentrator" not in config.capture.sources:
+            return {"available": False, "started": False, "channels": []}
+        source = _find_concentrator_source(pipeline) if pipeline is not None else None
+        if source is None:
+            return {"available": True, "started": False, "channels": []}
+        snapshot = source.channel_snapshot(include_labels=claims.role == auth_deps.ROLE_ADMIN)
+        snapshot["available"] = True
+        if snapshot["started"]:
+            snapshot["plan_state"] = source.receive_plan_state(config.radio, config.additional_receive)
+        return snapshot
+
     plugin_runtime.mount(app)
     app.state.plugin_runtime = plugin_runtime
 

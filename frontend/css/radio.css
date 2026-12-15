@@ -496,3 +496,62 @@
     .r-card__header { flex-wrap: wrap; row-gap: 0.4rem; }
     .r-card__actions { flex-wrap: wrap; }
 }
+
+/* Read-only concentrator diagnostics */
+.r-diagnostics { display: block; min-width: 0; }
+.r-diagnostics summary { cursor: pointer; color: var(--text-secondary); }
+.r-diagnostics .r-card__subtitle { margin-left: 0.8rem; display: inline-block; }
+.r-diag-tools {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    margin: 0.8rem 0;
+    color: var(--text-secondary);
+    font-size: 0.84rem;
+}
+.r-diag-scroll { overflow-x: auto; }
+.r-diag-scroll table {
+    width: 100%;
+    border-collapse: collapse;
+    text-align: left;
+    white-space: nowrap;
+    font: 0.78rem var(--font-mono);
+    color: var(--text-primary);
+}
+.r-diag-scroll :is(th, td) { padding: 0.55rem; border-bottom: 1px solid var(--border); }
+.r-diag-scroll td:nth-child(2) { max-width: 14rem; white-space: normal; overflow-wrap: anywhere; }
+.r-diag-scroll th, .r-diag-disabled, .r-diagnostics p { color: var(--text-muted); }
+.r-diag-tech { margin-top: 1rem; font-size: 0.85rem; }
+.r-diag-tech dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.45rem 1rem; }
+.r-diag-tech dd { margin: 0; font-family: var(--font-mono); }
+.r-diagnostics p { font-size: 0.78rem; margin: 0.75rem 0 0; }
+
+@media (max-width: 700px) {
+    .r-diag-scroll thead {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+    }
+    .r-diag-scroll :is(table, tbody) { display: block; }
+    .r-diag-scroll tr {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        align-items: baseline;
+        gap: 0.55rem;
+        padding: 0.75rem 0;
+        border-top: 1px solid var(--border);
+    }
+    .r-diag-scroll td { padding: 0; border: 0; white-space: normal; overflow-wrap: anywhere; }
+    .r-diag-scroll td:nth-child(2) { max-width: none; text-align: right; }
+    .r-diag-scroll td:nth-child(n+3)::before {
+        display: block;
+        content: attr(data-heading);
+        font: 0.7rem var(--font-sans);
+        color: var(--text-muted);
+        margin-bottom: 0.15rem;
+    }
+    .r-diag-scroll td:nth-child(9) { grid-column: 1 / -1; }
+}
