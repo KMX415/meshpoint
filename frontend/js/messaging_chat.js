@@ -229,7 +229,7 @@ class MessagingChat {
                 </div>
                 <h3 class="msg-chat__placeholder-title">No conversation selected</h3>
                 <p class="msg-chat__placeholder-body">
-                    ${window.meshpointReadOnly
+                    ${!window.messagingPanel.canStartConversation()
                         ? 'Choose a channel or direct message in the list to read it.'
                         : 'Choose a conversation in the list, or tap <span class="msg-chat__placeholder-cta">+ New</span> to start a DM.'}
                 </p>
@@ -256,7 +256,7 @@ class MessagingChat {
                     </svg>
                 </div>
                 <p class="msg-chat__placeholder-body">
-                    ${window.meshpointReadOnly ? 'No messages in this thread yet.'
+                    ${!window.messagingPanel.canSend(this._conversation) ? 'No messages in this thread yet.'
                         : 'No messages in this thread yet. Type below and send when you are ready.'}
                 </p>
             </div>
@@ -273,7 +273,7 @@ class MessagingChat {
     }
 
     _appendBubble(msg) {
-        const empty = this._messagesEl.querySelector('.msg-chat__empty');
+        const empty = this._messagesEl.querySelector('.msg-chat__placeholder');
         if (empty) empty.remove();
 
         this._insertDaySeparator(msg.timestamp);
@@ -319,6 +319,11 @@ class MessagingChat {
 
     updateTransmitState() {
         const convo = this._conversation;
+        // Only refresh an existing placeholder. Keep history, scroll and drafts intact.
+        if (this._messagesEl?.querySelector?.('.msg-chat__placeholder')) {
+            if (convo) this._renderConversationEmptyState();
+            else this._renderEmptyState();
+        }
         if (!convo) return;
         const disabled = !window.messagingPanel.canSend(convo);
         this._input.disabled = disabled;
