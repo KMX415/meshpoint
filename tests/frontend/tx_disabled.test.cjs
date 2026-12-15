@@ -47,6 +47,7 @@ test('drawer, new conversation, native actions and composer follow each radio in
             assert.equal(actions.includes('Send Message'), enabled);
             assert.ok(actions.includes('View on Map'));
             assert.equal(button.disabled, !(a || b));
+            assert.equal(button.hidden, !(a || b));
             assert.equal(chat._input.disabled, !enabled);
             assert.equal(chat._sendBtn.disabled, !enabled);
             assert.equal(cards._nodeinfoEnabled, a);
@@ -88,6 +89,35 @@ test('serial DM support does not enable broadcasts, unknown protocols or unmappe
     assert.equal(panel.canSend({...mt, protocol: 'other'}), false);
     assert.equal(panel.canSend({...mt, node_id: 'broadcast:meshtastic:unmapped:0xab'}), false);
     assert.ok(panel.canSend({...mt, node_id: 'broadcast:meshtastic:keyed:1:0xab'}));
+});
+
+test('receive-only hints follow status changes and the selected protocol without erasing drafts', () => {
+    const {panel, chat, button, context} = fixture();
+    const area = chat._messagesEl = {
+        innerHTML: '',
+        querySelector() { return this.innerHTML.includes('msg-chat__placeholder'); },
+    };
+    chat._renderEmptyState();
+    assert.doesNotMatch(area.innerHTML, /New|start a DM/);
+    panel._applyStatus(status(true, false));
+    assert.match(area.innerHTML, /start a DM/);
+    panel._applyStatus(null);
+    assert.ok(button.hidden);
+    assert.match(area.innerHTML, /to read it/);
+    chat._conversation = mc;
+    chat._renderConversationEmptyState();
+    panel._applyStatus(status(true, false));
+    assert.doesNotMatch(area.innerHTML, /Type below/);
+    panel._applyStatus(status(false, true));
+    assert.match(area.innerHTML, /Type below/);
+    context.window.meshpointReadOnly = true;
+    panel._applyStatus(status(true, true));
+    assert.ok(button.hidden);
+    assert.doesNotMatch(area.innerHTML, /Type below/);
+    assert.equal(chat._input.value, 'draft');
+    area.innerHTML = 'Existing history';
+    panel._applyStatus(null);
+    assert.equal(area.innerHTML, 'Existing history');
 });
 
 test('failure clears permission and late status cannot re-enable sends', async () => {

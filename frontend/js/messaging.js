@@ -38,7 +38,7 @@ class MessagingPanel {
                                     <circle cx="12" cy="12" r="2.5"/>
                                 </svg>
                             </button>
-                            <button class="msg-pill-btn msg-pill-btn--accent" id="msg-new-btn" disabled type="button">
+                            <button class="msg-pill-btn msg-pill-btn--accent" id="msg-new-btn" hidden disabled type="button">
                                 <span aria-hidden="true">＋</span> New
                             </button>
                         </div>
@@ -332,7 +332,10 @@ class MessagingPanel {
     _applyStatus(status) {
         this._txStatus = status;
         const button = document.getElementById('msg-new-btn');
-        if (button) button.disabled = !this.canStartConversation();
+        if (button) {
+            button.disabled = !this.canStartConversation();
+            button.hidden = button.disabled;
+        }
         this._chat?.updateTransmitState?.();
         this._renderTxBanner(status);
         this.onTransmitChange?.(status);
