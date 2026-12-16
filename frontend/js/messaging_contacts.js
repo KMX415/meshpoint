@@ -4,6 +4,12 @@
  * and provides a modal for starting new conversations.
  */
 class MessagingContacts {
+    // The key slot routes replies. The hash is the only channel label available on air.
+    static keyedChannelTitle(nodeId) {
+        const match = /^broadcast:meshtastic:keyed:\d+:0x([0-9a-f]{2})$/i.exec(nodeId);
+        return match ? `Unknown channel · 0x${match[1].toUpperCase()}` : '';
+    }
+
     constructor(listEl, onSelect) {
         this._listEl = listEl;
         this._onSelect = onSelect;
@@ -83,15 +89,18 @@ class MessagingContacts {
             : this._conversations.filter(c => c.protocol === this._filter)
         ).filter(c => c.is_broadcast && !knownChannelIds.has(c.node_id));
 
-        const isKeyed = (nodeId) => /:keyed:\d+:0x[0-9a-f]+$/i.test(nodeId || '');
-        const keyedConvos = otherBroadcastConvos.filter(c => isKeyed(c.node_id));
-        const unmappedConvos = otherBroadcastConvos.filter(c => !isKeyed(c.node_id));
+        const keyedConvos = [];
+        const unmappedConvos = [];
+        for (const convo of otherBroadcastConvos) {
+            if (MessagingContacts.keyedChannelTitle(convo.node_id)) keyedConvos.push(convo);
+            else unmappedConvos.push(convo);
+        }
 
         if (keyedConvos.length > 0) {
             const label = document.createElement('div');
             label.className = 'msg-sidebar__section-label';
-            label.textContent = 'Different Channel Name';
-            label.title = 'Same PSK as a configured channel, but the sender named it differently. Replies encrypt with the matching key and echo their hash.';
+            label.textContent = 'Unknown Channels';
+            label.title = 'A configured key decrypted these messages. The received hash matches no configured channel.';
             this._listEl.appendChild(label);
 
             keyedConvos.forEach(convo => {
@@ -214,8 +223,10 @@ class MessagingContacts {
             ? '#'
             : (convo.node_name || '?').slice(0, 2).toUpperCase();
 
+        const keyedTitle = MessagingContacts.keyedChannelTitle(convo.node_id);
+        if (keyedTitle) el.classList.add('msg-convo--keyed');
         const displayName = isChannel
-            ? convo.node_name || `Ch ${convo.channel || 0}`
+            ? keyedTitle || convo.node_name || `Ch ${convo.channel || 0}`
             : convo.node_name || convo.node_id;
 
         const protoBadge = convo.protocol === 'meshcore' ? 'MC' : 'MT';
