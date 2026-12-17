@@ -199,6 +199,10 @@ The two parts you control are `mqtt.topic_root` (default `"msh"`) and
 a slash, so a default install publishes to
 `msh/US/2/e/LongFast/!XXXXXXXX`.
 
+If your broker expects `msh/2/e/LongFast/!XXXXXXXX`, clear **Region segment**
+under **Configuration → MQTT**, save and restart the service. In YAML, use
+`region: ""` under `mqtt`. This leaves the radio region unchanged.
+
 A common mistake when coming from the Meshtastic Android app is to
 write the regional path into `topic_root` itself:
 

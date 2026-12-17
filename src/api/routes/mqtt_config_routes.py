@@ -19,6 +19,7 @@ from src.api.audit.dependencies import get_audit_writer
 from src.api.auth.dependencies import require_admin
 from src.api.auth.jwt_session import SessionClaims
 from src.config import AppConfig, MqttConfig, save_section_to_yaml
+from src.relay.mqtt_formatter import _build_topic_prefix
 from src.relay.mqtt_publisher import MqttPublisher, _resolve_gateway_id
 
 logger = logging.getLogger(__name__)
@@ -122,9 +123,8 @@ def build_mqtt_status(mqtt: MqttConfig, device_name: str) -> dict:
 def _topic_example(
     topic_root: str, region: str, segment: str, channel: str, gateway: str
 ) -> str:
-    root = (topic_root or "msh").strip("/")
-    reg = (region or "US").strip("/")
-    return f"{root}/{reg}/2/{segment}/{channel}/{gateway}"
+    prefix = _build_topic_prefix(topic_root, region)
+    return f"{prefix}/2/{segment}/{channel}/{gateway}"
 
 
 class MqttUpdate(BaseModel):
@@ -207,7 +207,8 @@ async def update_mqtt(
 
     broker = req.broker_host.strip() or _config.mqtt.broker
     topic_root = (req.topic_root.strip() or "msh").strip("/")
-    region = req.region_segment.strip() or _config.mqtt.region
+    # An explicit blank selects the root alone. Older clients may omit this field.
+    region = req.region_segment.strip() if "region_segment" in req.model_fields_set else _config.mqtt.region
     username = req.username.strip() or _config.mqtt.username
 
     if req.map_reporting_enabled and not req.enabled:
