@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import os
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import MagicMock, patch
 
+import yaml
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from src.api.auth.dependencies import require_admin
 from src.api.auth.jwt_session import ROLE_ADMIN, SessionClaims
 from src.api.routes import mqtt_config_routes as mqtt_module
-from src.config import MqttConfig
+from src.config import MqttConfig, load_config
 from src.relay.mqtt_publisher import _resolve_gateway_id
 
 
@@ -91,6 +95,40 @@ class TestUpdateMqttRoute(unittest.TestCase):
 
     def tearDown(self) -> None:
         mqtt_module.reset_routes()
+
+    def test_clear_region_survives_reload_and_matches_topic_previews(self) -> None:
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "local.yaml"
+            path.write_text("mqtt:\n  region: EU_868\nradio:\n  region: EU_868\n")
+            with patch.dict(os.environ, {"CONCENTRATOR_CONFIG": str(path)}):
+                mqtt_module.init_routes(load_config())
+                resp = self.client.put("/api/config/mqtt", json={
+                    "region_segment": "",
+                    "publish_channels": ["LongFast", "MeshCore"],
+                    "gateway_id": "12345678",
+                })
+                self.assertEqual(resp.status_code, 200)
+                self.assertTrue(resp.json()["restart_required"])
+                self.assertEqual(yaml.safe_load(path.read_text())["mqtt"]["region"], "")
+                cfg = load_config()
+                self.assertEqual(cfg.radio.region, "EU_868")
+                status = mqtt_module.build_mqtt_status(cfg.mqtt, "lab")
+                self.assertEqual(status["region_segment"], "")
+                for kind, suffix in (
+                    ("meshtastic", "e/LongFast"), ("json", "json/LongFast"), ("meshcore", "c/MeshCore"),
+                ):
+                    key = f"topic_preview_{kind}"
+                    self.assertEqual(status[key], f"msh/2/{suffix}/!12345678")
+                    self.assertEqual(resp.json()["mqtt"][key], status[key])
+
+    def test_omitted_region_keeps_default_or_saved_value(self) -> None:
+        self.assertEqual(MqttConfig().region, "US")
+        with patch.object(mqtt_module, "save_section_to_yaml") as save:
+            for region in ("US", "EU_868", ""):
+                mqtt_module._config.mqtt.region = region
+                resp = self.client.put("/api/config/mqtt", json={})
+                self.assertEqual(resp.json()["mqtt"]["region_segment"], region)
+                self.assertEqual(save.call_args.args[1]["region"], region)
 
     def test_round_trip_persists_yaml(self) -> None:
         with patch("src.api.routes.mqtt_config_routes.save_section_to_yaml") as mock_save:

@@ -67,13 +67,14 @@ class MqttConfigCard {
                             <span class="cfg-field__label">Topic root</span>
                             <input class="cfg-field__input" type="text" placeholder="msh"
                                    data-mqtt-topic-root>
-                            <span class="cfg-field__hint">Keep as <code>msh</code>; put
-                                state or region in the segment below.</span>
+                            <span class="cfg-field__hint">The default topic root is <code>msh</code>.</span>
                         </label>
                         <label class="cfg-field">
                             <span class="cfg-field__label">Region segment</span>
-                            <input class="cfg-field__input" type="text" placeholder="US"
+                            <input class="cfg-field__input" type="text" placeholder="Optional"
                                    data-mqtt-region>
+                            <span class="cfg-field__hint">Leave blank to publish directly under the topic root.
+                                This does not change the radio region.</span>
                         </label>
                         <label class="cfg-field">
                             <span class="cfg-field__label">Gateway ID (optional)</span>
@@ -223,7 +224,7 @@ class MqttConfigCard {
         }
         this._passwordDirty = false;
         if (this._topicRoot) this._topicRoot.value = mqtt.topic_root || 'msh';
-        if (this._region) this._region.value = mqtt.region_segment || 'US';
+        if (this._region) this._region.value = mqtt.region_segment ?? 'US';
         if (this._gateway) {
             const gid = mqtt.gateway_id || '';
             this._gateway.value = gid.startsWith('!') ? gid : gid;
@@ -357,11 +358,18 @@ class MqttConfigCard {
     }
 
     _exampleTopic(segment, channel) {
-        const root = (this._topicRoot?.value || 'msh').trim() || 'msh';
-        const region = (this._region?.value || 'US').trim() || 'US';
+        // Match the publisher's _build_topic_prefix, including nested roots.
+        const root = (this._topicRoot?.value.trim() || 'msh').replace(/^\/+|\/+$/g, '');
+        const region = (this._region?.value ?? 'US').trim().replace(/^\/+|\/+$/g, '');
+        const rootLower = root.toLowerCase();
+        const suffix = region.toLowerCase();
+        let prefix = root || region || 'msh/US';
+        if (root && region && rootLower !== suffix && !rootLower.endsWith('/' + suffix)) {
+            prefix = root + '/' + region;
+        }
         const gw = (this._gateway?.value || '').trim().replace(/^!/, '') || 'xxxxxxxx';
         const gateway = gw.length === 8 ? `!${gw}` : '!xxxxxxxx';
-        return `${root}/${region}/2/${segment}/${channel}/${gateway}`;
+        return `${prefix}/2/${segment}/${channel}/${gateway}`;
     }
 
     _parseChannels() {
@@ -393,7 +401,7 @@ class MqttConfigCard {
             username: this._user.value.trim(),
             password_unchanged: !this._passwordDirty,
             topic_root: this._topicRoot.value.trim() || 'msh',
-            region_segment: this._region.value.trim() || 'US',
+            region_segment: this._region.value.trim(),
             gateway_id: this._gateway.value.trim(),
             publish_channels: channels,
             publish_json: this._json.checked,
