@@ -294,6 +294,9 @@
     gap: 6px;
 }
 
+/* Keep the identifying hash visible on narrow sidebars. */
+.msg-convo--keyed .msg-convo__name { white-space: normal; }
+
 .msg-convo__preview {
     font-size: 11px;
     color: var(--msg-text-faint);

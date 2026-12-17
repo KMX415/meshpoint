@@ -228,3 +228,84 @@ test('a late read acknowledgment never dismisses a newer popup', () => {
     panel._alerts.dismiss('one', 12);
     assert.equal(element('message-popup').hidden, true);
 });
+
+test('keyed broadcasts keep a stable sidebar title across senders and history reloads', async () => {
+    const { panel, document, send, ctx } = fixture();
+    const contacts = panel._contacts;
+    const node_id = 'broadcast:meshtastic:keyed:2:0x0a';
+    send({ node_id, node_name: 'Alice' });
+    send({ node_id, node_name: 'Bob', id: 11 });
+    assert.equal(contacts._conversations.length, 1);
+    const rows = [];
+    document.createElement = () => ({
+        classList: { add() {} }, dataset: {}, addEventListener() {},
+        querySelector() { return this; },
+    });
+    contacts._listEl = { appendChild: row => rows.push(row) };
+    contacts._esc = text => text;
+    delete contacts.render;
+    contacts.render();
+    assert.equal(rows[0].textContent, 'Unknown Channels');
+    assert.match(rows[1].innerHTML, /Unknown channel · 0x0A/);
+    assert.equal(rows[1].dataset.nodeId, node_id);
+
+    rows.length = 0;
+    const saved = { node_id, is_broadcast: true, protocol: 'meshtastic', node_name: 'Bob' };
+    ctx.fetch = async url => ({ ok: true, json: async () => url.endsWith('/channels') ? [] : [saved] });
+    await contacts.load();
+    assert.match(rows[1].innerHTML, /Unknown channel · 0x0A/);
+    assert.doesNotMatch(rows[1].innerHTML, /Alice|Bob/);
+    assert.equal(saved.node_name, 'Bob');
+    for (const name of ['Alice', 'Bob']) {
+        assert.equal(panel._chat._receivedSenderLabel({ node_id, node_name: name }), name);
+    }
+});
+
+test('keyed popup opens the same conversation and manual reply retains key slot and RF hash', async () => {
+    const { panel, send, element, ctx } = fixture();
+    const node_id = 'broadcast:meshtastic:keyed:2:0x6e';
+    const chat = panel._chat;
+    panel._alerts.prefs.channelPopup = true;
+    send({ node_id, node_name: 'Alice' });
+    send({ node_id, node_name: 'Bob', id: 11 });
+    assert.equal(element('message-popupstrong').textContent, '2 new channel messages');
+    assert.equal(element('message-popupspan').textContent, 'Meshtastic · Unknown channel · 0x6E');
+    panel._alerts.prefs.preview = true;
+    send({ node_id, id: 12, text: 'test preview' });
+    assert.equal(element('message-popupspan').textContent, 'Meshtastic · Unknown channel · 0x6E · test preview');
+
+    panel._txStatus = { meshtastic: { enabled: true, node_id: 'local' } };
+    Object.assign(chat, {
+        _headerName: { classList: { toggle() {} } }, _headerSubtitle: {}, _headerBadge: {},
+        _headerAvatar: {}, _container: { classList: { remove() {} } },
+        _input: { focus() {} }, _sendBtn: {}, _loadMessages() {},
+        addOptimisticMessage: () => ({ id: 1 }), updateMessageStatus() {},
+    });
+    panel._alerts.open = convo => panel._onConversationSelected(convo);
+    element('message-popup[data-view]').onclick();
+    assert.equal(panel._activeConvo.node_id, node_id);
+    assert.equal(chat._headerName.textContent, 'Unknown channel · 0x6E');
+    assert.equal(chat._headerSubtitle.textContent, 'Matching encryption key · Original channel name unknown');
+
+    let request;
+    ctx.fetch = async (url, opts) => {
+        request = { url, body: JSON.parse(opts.body) };
+        return { ok: true, json: async () => ({ success: true }) };
+    };
+    await panel._onSendMessage('reply', panel._activeConvo);
+    assert.deepEqual(request, { url: '/api/messages/send', body: {
+        text: 'reply', destination: 'broadcast', protocol: 'meshtastic', channel: 2, echo_hash: 0x6e,
+    } });
+    assert.equal(panel._contacts._conversations.length, 1);
+});
+
+test('only keyed Meshtastic broadcasts receive a hash title', () => {
+    const { ctx } = fixture();
+    const title = vm.runInContext('MessagingContacts.keyedChannelTitle', ctx);
+    assert.equal(title('broadcast:meshtastic:keyed:0:0x00'), 'Unknown channel · 0x00');
+    for (const id of ['broadcast:meshtastic:1', 'broadcast:meshtastic:unmapped:0x50',
+        'broadcast:meshtastic:named:demo', 'broadcast:meshcore:keyed:1:0x50',
+        'broadcast:meshtastic:keyed:1:0x123', 'one']) {
+        assert.equal(title(id), '');
+    }
+});

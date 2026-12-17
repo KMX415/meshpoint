@@ -44,19 +44,18 @@ class MessagingChat {
         this._messages = [];
         this._allLoaded = false;
 
-        const name = convo.node_name || convo.node_id || '';
+        const keyedTitle = MessagingContacts.keyedChannelTitle(convo.node_id);
+        const name = keyedTitle || convo.node_name || convo.node_id || '';
         const isChannel = (convo.node_id || '').startsWith('broadcast:');
-        // Keyed: same PSK, different remote name (repliable). Unmapped: no key.
-        const isKeyed = /:keyed:\d+:0x[0-9a-f]+$/i.test(convo.node_id || '');
-        const isUnmapped = !isKeyed && (convo.node_id || '').includes(':unmapped:');
+        const isUnmapped = (convo.node_id || '').includes(':unmapped:');
         const proto = convo.protocol === 'meshcore' ? 'MC' : 'MT';
 
         this._headerName.textContent = name;
         this._headerName.classList.toggle('msg-chat__name--clickable', !isChannel);
         this._headerSubtitle.textContent = isUnmapped
             ? "Unmapped channel hash: no local channel matches, can't reply"
-            : isKeyed
-                ? 'Same key, different channel name on their side: replies still work'
+            : keyedTitle
+                ? 'Matching encryption key · Original channel name unknown'
                 : isChannel
                     ? 'Public channel · all listeners on this PSK'
                     : 'Direct message';

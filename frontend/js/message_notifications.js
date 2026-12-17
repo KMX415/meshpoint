@@ -126,7 +126,8 @@ class MessageNotifications {
             this.popup.querySelector('strong').textContent = title;
             this.popup.querySelector('span').textContent = [
                 data.protocol === 'meshcore' ? 'MeshCore' : 'Meshtastic',
-                data.node_name, prefs.preview && data.text?.slice(0, 100),
+                MessagingContacts.keyedChannelTitle(data.node_id) || data.node_name,
+                prefs.preview && data.text?.slice(0, 100),
             ].filter(Boolean).join(' · ');
             this.popup.hidden = false;
             clearTimeout(this.timer);
