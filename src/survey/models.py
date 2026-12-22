@@ -25,9 +25,8 @@ STATUS_FAILED = "failed"
 FINAL_STATUSES = (STATUS_DONE, STATUS_CANCELLED, STATUS_FAILED)
 
 # Measured on the RAK2287 (SURVEY_PLAN E1-E4): a retune costs about this much dead time, the sync word is global,
-# multi-SF demodulators only lock to preambles of 13 symbols or fewer, and a single-SF channel reaches (1600 - bw) / 2 kHz either side.
+# and a single-SF channel reaches (1600 - bw) / 2 kHz either side.
 RETUNE_DEAD_S = 2.9
-MULTI_SF_MAX_PREAMBLE = 13
 CHANNEL_OFFSETS_KHZ = (-700, -500, -300, -100, 100, 300, 500, 700)
 
 

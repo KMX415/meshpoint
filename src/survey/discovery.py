@@ -3,13 +3,13 @@
 Three stages, all built from the measurements in the survey experiments:
 
 1. wide  - the eight multi-SF channels (125 kHz, every SF at once, E3/E4) around the frequency, rotating sync words.
-           One pass identifies SF, coding rate and sync word of any 125 kHz signal whose preamble is 13 symbols or fewer.
-2. grid  - single-SF channel over bandwidth x SF (the only way to hear 250/500 kHz or long-preamble signals, E3),
+           One pass identifies SF, coding rate and sync word of a 125 kHz signal it can lock to.
+2. grid  - single-SF channel over bandwidth x SF (the only way to hear 250/500 kHz signals, E3),
            rotating sync words (switching is free, E2). Ordered by priors and pruned by hints; stops at the first lock.
 3. confirm - park on the winning parameters, gather statistics, and report with a confidence.
 
-The SX1302 reports neither preamble length nor IQ, so the preamble is reported as a bound inferred from which demodulator
-heard it. A signal that never produces a header the chip can parse is not found, only CRC_BAD / silence is reported.
+The SX1302 reports neither preamble length nor IQ, so results state only the receiver's configured
+preamble and which demodulator heard the signal. A signal that never produces a header the chip can parse is not found, only CRC_BAD / silence is reported.
 """
 
 from __future__ import annotations
@@ -84,7 +84,7 @@ def summarize_group(key: tuple, rows: list) -> dict:
         "payload_bytes": {"min": min(sizes), "max": max(sizes)},
         "median_interval_s": round(statistics.median(gaps), 2) if gaps else None, "classes": classes,
         "airtime_ms_8sym_preamble": rows[0]["airtime_ms_8sym_preamble"],
-        "preamble_max_symbols": rows[0]["preamble"]["max_symbols"], "preamble_source": rows[0]["preamble"]["source"],
+        "preamble": rows[0]["preamble"],
     }
 
 
@@ -94,14 +94,6 @@ def confidence(ok: int, bad: int, ratio: float, foff_spread: int, bw_khz: float)
     if ok >= 2:
         return "medium"
     return "low"
-
-
-def preamble_inference(winner: dict, wide_found_same: bool) -> str:
-    if winner["modem"] == "multi_sf":
-        return "13 symbols or fewer (a multi-SF demodulator locked)"
-    if winner["bw_khz"] == 125 and not wide_found_same:
-        return "probably 14 or more (heard only by the single-SF demodulator; multi-SF heard nothing at the same settings)"
-    return "unknown (single-SF demodulator; the chip does not report preamble length)"
 
 
 async def run(controller, job) -> dict:
@@ -170,5 +162,5 @@ async def run(controller, job) -> dict:
     summary = summarize_group(winner_key, rows)
     summary["confidence"] = confidence(summary["frames_ok"], summary["frames_crc_bad"], summary["crc_ok_ratio"],
                                        summary["foff_hz_spread"], summary["bw_khz"])
-    summary["preamble_inference"] = preamble_inference(summary, wide_found)
+    summary["heard_in_wide_pass"] = wide_found
     return {"status": "found", "elapsed_s": round(time.time() - started, 1), "parameters": summary, "searched": searched}

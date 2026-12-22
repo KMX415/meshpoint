@@ -19,8 +19,10 @@ class FakeSource:
     def __init__(self):
         self.wrapper = SimpleNamespace(tx_blocked=False)
 
-    def set_survey_sink(self, sink):
-        self.wrapper.tx_blocked = sink is not None
+    can_restore_reduced = False
+
+    async def engage_survey(self, sink):
+        self.wrapper.tx_blocked = True
 
     async def apply_plan(self, plan, sync):
         pass
@@ -29,7 +31,7 @@ class FakeSource:
         pass
 
     async def restore_normal(self):
-        pass
+        self.wrapper.tx_blocked = False
 
 
 def client(enabled=True):
@@ -56,7 +58,7 @@ class SurveyRoutes(unittest.TestCase):
         c, _ = client()
         body = c.get("/api/survey/capabilities").json()
         self.assertEqual(body["retune_dead_s"], 2.9)
-        self.assertEqual(body["multi_sf"]["max_preamble_symbols"], 13)
+        self.assertEqual(body["multi_sf"]["rx_configured_preamble_symbols"], 16)
         self.assertEqual(body["single_sf"]["reach_khz_either_side"]["250"], 675)
         self.assertIn("raw IQ", body["not_available_from_the_concentrator"])
 

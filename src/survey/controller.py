@@ -4,7 +4,8 @@ Modes: ``normal`` (service as usual), ``survey`` (a list of steps, repeated), ``
 (autonomous parameter search, see discovery.py). Jobs queue and run one at a time. Outside ``normal`` the decode pipeline,
 relay, MQTT and upstream receive nothing (frames go to the survey store) and the wrapper refuses to transmit.
 A job ends on its own at ``max_total_s`` (never more than ``survey.max_job_s``), on cancel, or on error, and the
-service's own plan and sync word are restored when the queue is empty.
+service's own plan and sync word are restored when no live job is left in the queue. Frames stay diverted and TX stays
+refused until that restore succeeds, or, at shutdown, until the radio has been stopped.
 """
 
 from __future__ import annotations
@@ -35,6 +36,9 @@ logger = logging.getLogger(__name__)
 
 MAX_KEPT_JOBS = 100
 RESTORE_ATTEMPTS = 3
+RESTORE_RETRY_S = 5.0
+DEGRADED_RETRY_S = 30.0
+MODE_RESTORING = "restoring"
 
 
 class SurveyController:
@@ -51,6 +55,7 @@ class SurveyController:
         self._job_task: Optional[asyncio.Task] = None
         self._current: Optional[Job] = None
         self._engaged = False
+        self._stopping = False
         self._plan_key: Optional[tuple] = None
         self._sync: Optional[int] = None
         self._ctx: dict = {}
@@ -67,27 +72,35 @@ class SurveyController:
             self._worker = asyncio.create_task(self._run(), name="survey-controller")
 
     async def stop(self) -> None:
-        """Service shutdown: cancel everything. The radio is not restarted, the service is going down."""
+        """Service shutdown: cancel everything, then stop a radio still on a survey plan before letting go of it.
+
+        Isolation is left in place on purpose: broadcasters and the pipeline stop later, and must not
+        transmit on, or decode from, a survey plan in the meantime.
+        """
+        self._stopping = True
         self.abort()
         if self._worker is not None:
             self._worker.cancel()
-            try:
-                await self._worker
-            except (asyncio.CancelledError, Exception):
-                pass
+            await asyncio.gather(self._worker, return_exceptions=True)
             self._worker = None
         if self._engaged:
-            self._source.set_survey_sink(None)
-            self._engaged = False
+            try:
+                await self._source.stop()
+            except Exception:    # noqa: BLE001 - shutdown goes on; the isolation stays
+                logger.exception("stopping the concentrator after a survey failed")
         self.store.close()
 
     # -- job control ------------------------------------------------------------------
 
     @property
     def mode(self) -> str:
-        return self._current.kind if self._current and self._current.status == STATUS_RUNNING else "normal"
+        if self._current and self._current.status == STATUS_RUNNING:
+            return self._current.kind
+        return MODE_RESTORING if self._engaged else "normal"
 
     def submit(self, job: Job) -> Job:
+        if self._stopping:
+            raise RuntimeError("the service is shutting down")
         job.status = STATUS_QUEUED
         self._jobs[job.id] = job
         while len(self._jobs) > MAX_KEPT_JOBS:
@@ -137,44 +150,47 @@ class SurveyController:
 
     # -- worker -----------------------------------------------------------------------
 
+    def _has_queued(self) -> bool:
+        """Live jobs only: cancelled ones stay in the asyncio queue until the worker skips them."""
+        return any(j.status == STATUS_QUEUED for j in self._jobs.values())
+
     async def _run(self) -> None:
         while True:
             job = await self._queue.get()
-            if job.status != STATUS_QUEUED:
-                continue
-            try:
-                await self._execute(job)
-            except Exception:    # noqa: BLE001 - the worker must survive anything a job does
-                logger.exception("survey job %s crashed", job.id)
-            if self._queue.empty():
-                await self._return_to_normal()
-                while self.degraded:    # never leave the unit deaf: keep trying to put normal reception back
-                    await asyncio.sleep(30)
-                    await self._return_to_normal()
+            if job.status == STATUS_QUEUED:
+                try:
+                    await self._execute(job)
+                except Exception:    # noqa: BLE001 - the worker must survive anything a job does
+                    logger.exception("survey job %s crashed", job.id)
+            if not self._has_queued():
+                while not await self._return_to_normal():    # never leave the unit deaf: keep trying
+                    await asyncio.sleep(DEGRADED_RETRY_S)
 
     async def _execute(self, job: Job) -> None:
         self._current = job
         job.status, job.started = STATUS_RUNNING, time.time()
         self._store_payload = bool(job.store_payload and self._cfg.allow_payload)
-        if not self._engaged:
-            self._source.set_survey_sink(self._on_frames)
-            self._engaged = True
         limit = min(job.max_total_s or self._cfg.max_job_s, self._cfg.max_job_s)
         self._audit("survey_job_start", {"job": job.id, "kind": job.kind, "limit_s": limit})
-        self._job_task = asyncio.ensure_future(self._drive(job))
+        task = self._job_task = asyncio.ensure_future(self._drive(job))
         try:
-            await asyncio.wait({self._job_task}, timeout=limit)
-            if not self._job_task.done():
-                self._job_task.cancel()
-                await asyncio.wait({self._job_task})
+            await asyncio.wait({task}, timeout=limit)
+            if not task.done():
+                task.cancel()
+                await asyncio.wait({task})
                 job.status, job.error = STATUS_FAILED, "time limit of %g s reached" % limit
-            elif self._job_task.cancelled():
+            elif task.cancelled():
                 job.status = STATUS_CANCELLED
-            elif self._job_task.exception() is not None:
-                job.status, job.error = STATUS_FAILED, "%s: %s" % (type(self._job_task.exception()).__name__, self._job_task.exception())
+            elif task.exception() is not None:
+                job.status, job.error = STATUS_FAILED, "%s: %s" % (type(task.exception()).__name__, task.exception())
                 self.last_error = job.error
             else:
                 job.status = STATUS_DONE
+        except asyncio.CancelledError:    # shutdown: asyncio.wait() does not cancel or await the job itself
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            job.status = STATUS_CANCELLED
+            raise
         finally:
             job.ended = time.time()
             self._collect = None
@@ -182,6 +198,9 @@ class SurveyController:
             self._audit("survey_job_end", {"job": job.id, "status": job.status, "frames": job.frames, "error": job.error})
 
     async def _drive(self, job: Job) -> None:
+        if not self._engaged:
+            self._engaged = True    # set first: a job cancelled or failing half way in must still be restored
+            await self._source.engage_survey(self._on_frames)
         if job.kind == KIND_DISCOVER:
             job.result = await discovery.run(self, job)
             return
@@ -194,12 +213,12 @@ class SurveyController:
         """Retune if the plan changed, then listen for ``step.dwell_s`` rotating the sync words. Returns the frame records."""
         self._ctx = {"job": job.id, "step": index, "label": step.label, "sync": None, "switched_at": 0.0}
         if step.plan_key != self._plan_key:
+            self._plan_key = None    # until the retune succeeds; a cancelled one leaves the radio stopped
             try:
                 await self._source.apply_plan(build_plan(step, self._region), step.sync_words[0])
                 self._plan_key, self._sync = step.plan_key, step.sync_words[0]
                 self._consecutive_failures = 0
             except Exception as exc:    # noqa: BLE001 - a refused plan is a result, not a crash
-                self._plan_key = None
                 self._consecutive_failures += 1
                 job.progress["last_error"] = "%s: %s" % (type(exc).__name__, exc)
                 logger.warning("survey retune failed: %s", exc)
@@ -229,22 +248,39 @@ class SurveyController:
             if self._collect is not None:
                 self._collect.append(record)
 
-    async def _return_to_normal(self) -> None:
+    async def _return_to_normal(self) -> bool:
+        """Restore the pre-survey reception. False if the radio is still isolated and needs another try."""
         if not self._engaged:
-            return
+            return True
+        self._plan_key = self._sync = None
+        self._consecutive_failures = 0
+        restored = False
         for attempt in range(1, RESTORE_ATTEMPTS + 1):
             try:
                 await self._source.restore_normal()
-                self.degraded = False
+                restored = True
                 break
             except Exception as exc:    # noqa: BLE001
-                self.degraded = True
                 self.last_error = "restoring normal reception failed (attempt %d): %s" % (attempt, exc)
+                self.degraded = True
                 logger.error(self.last_error)
-                await asyncio.sleep(5)
-        self._plan_key = self._sync = None
-        if not self.degraded:
-            self._source.set_survey_sink(None)
+                if attempt < RESTORE_ATTEMPTS:
+                    await asyncio.sleep(RESTORE_RETRY_S)
+        released = restored
+        if restored:
+            self.degraded = False
+        elif self._source.can_restore_reduced:
+            try:
+                await self._source.restore_reduced()
+                released = True
+                self.last_error = "the full receive plan did not restart after a survey; running main channel only"
+                logger.error(self.last_error)
+            except Exception as exc:    # noqa: BLE001
+                self.last_error = "restoring main-only reception failed: %s" % exc
+                logger.error(self.last_error)
+        if released:
             self._engaged = False
-        self._current = None
-        self._audit("survey_normal_restored", {"degraded": self.degraded})
+            self._current = None
+        self._audit("survey_normal_restored" if restored else "survey_restore_failed",
+                    {"degraded": self.degraded, "reduced": released and not restored})
+        return released

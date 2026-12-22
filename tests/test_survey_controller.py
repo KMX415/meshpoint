@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 from src.config import SurveyConfig
 from src.hal.sx1302_wrapper import RawFrame
@@ -35,13 +36,27 @@ class FakeSource:
         self.fail_next = 0
         self.emit = emit or (lambda plan, sync: [])
         self.plan, self.sync = None, 0x2B
-        self._pump = None
+        self.restore_attempts = self.fail_restores = self.reduced = 0
+        self.can_restore_reduced = False
+        self.stopped_while_blocked = None
+        self.retune_gate, self.restore_gate = asyncio.Event(), asyncio.Event()
+        self.retune_gate.set()
+        self.restore_gate.set()
 
-    def set_survey_sink(self, sink):
+    async def engage_survey(self, sink):
         self.sink = sink
-        self.wrapper.tx_blocked = sink is not None
+        self.wrapper.tx_blocked = True
+
+    def _release(self):
+        self.sink = None
+        self.wrapper.tx_blocked = False
+        self.plan = None
+
+    async def stop(self):
+        self.stopped_while_blocked = self.wrapper.tx_blocked and self.sink is not None
 
     async def apply_plan(self, plan, syncword):
+        await self.retune_gate.wait()
         if self.fail_next:
             self.fail_next -= 1
             raise RuntimeError("lgw_start() failed")
@@ -54,8 +69,17 @@ class FakeSource:
         self.sync = word
 
     async def restore_normal(self):
+        self.restore_attempts += 1
+        await self.restore_gate.wait()
+        if self.fail_restores:
+            self.fail_restores -= 1
+            raise RuntimeError("lgw_start() failed")
         self.restored += 1
-        self.plan = None
+        self._release()
+
+    async def restore_reduced(self):
+        self.reduced += 1
+        self._release()
 
     def pump(self):
         if self.sink and self.plan is not None:
@@ -126,12 +150,12 @@ class RecordTests(unittest.TestCase):
         self.assertEqual((r["status"], r["modem"], r["bw_khz"], r["sf"], r["cr"], r["sync"]), ("CRC_OK", "single_sf", 250.0, 9, "4/5", "2B"))
         self.assertEqual(r["tx_freq_est_hz"], 906_375_000 - 500)
         self.assertNotIn("payload_hex", r)
-        self.assertIsNone(r["preamble"]["max_symbols"])
+        self.assertEqual(r["preamble"], {"rx_configured_symbols": 16, "measured_symbols": None})
 
-    def test_multi_sf_frame_bounds_preamble_and_payload_opt_in(self):
+    def test_multi_sf_frame_claims_no_preamble_bound_and_payload_opt_in(self):
         r = make_record(raw(if_chain=3, bw_code=0x04, payload=b"hi"), {"job": "j", "sync": 0x34, "switched_at": 0}, store_payload=True)
         self.assertEqual(r["modem"], "multi_sf")
-        self.assertEqual(r["preamble"]["max_symbols"], 13)
+        self.assertEqual(r["preamble"], {"rx_configured_symbols": 16, "measured_symbols": None})
         self.assertEqual(r["payload_hex"], "6869")
 
     def test_crc_bad_has_no_payload_fields(self):
@@ -256,6 +280,166 @@ class ControllerTests(unittest.IsolatedAsyncioTestCase):
         await ctl.stop()
 
 
+class LifecycleTests(unittest.IsolatedAsyncioTestCase):
+    """Isolation ends only when normal reception is back, or the radio is stopped."""
+
+    async def asyncSetUp(self):
+        for name in ("RESTORE_RETRY_S", "DEGRADED_RETRY_S"):
+            patcher = mock.patch("src.survey.controller." + name, 0.01)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.source = FakeSource()
+        self.ctl, _ = make(self.source)
+        await self.ctl.start()
+        self.addAsyncCleanup(self.ctl.stop)
+
+    def park(self, dwell_s=30.0, freq=906.375):
+        return self.ctl.submit(Job(kind=KIND_PARK, steps=[Step(freq, dwell_s=dwell_s)]))
+
+    async def running(self, job):
+        await wait_for(lambda: job.status == "running" and self.source.plan is not None)
+
+    def assert_isolated(self):
+        self.assertTrue(self.source.wrapper.tx_blocked)
+        self.assertIsNotNone(self.source.sink)
+
+    def assert_normal(self):
+        self.assertEqual(self.ctl.mode, "normal")
+        self.assertFalse(self.source.wrapper.tx_blocked)
+        self.assertIsNone(self.source.sink)
+
+    async def test_cancelled_queue_tail_still_restores(self):
+        a, b, c = self.park(0.1), self.park(), self.park()
+        await self.running(a)
+        self.ctl.cancel(b.id)
+        self.ctl.cancel(c.id)
+        await wait_for(lambda: self.source.restored == 1)
+        self.assertEqual((a.status, b.status, c.status), (STATUS_DONE, STATUS_CANCELLED, STATUS_CANCELLED))
+        self.assert_normal()
+
+    async def test_tail_cancelled_between_jobs_still_restores(self):
+        a, b = self.park(0.05), self.park()
+        original = self.ctl._execute
+
+        async def execute_then_cancel_tail(job):
+            await original(job)
+            asyncio.get_running_loop().call_soon(self.ctl.cancel, b.id)
+
+        self.ctl._execute = execute_then_cancel_tail
+        await wait_for(lambda: self.source.restored == 1)
+        self.assertEqual((a.status, b.status), (STATUS_DONE, STATUS_CANCELLED))
+        self.assert_normal()
+
+    async def test_abort_with_queued_jobs_restores_once(self):
+        jobs = [self.park(), self.park(), self.park()]
+        await self.running(jobs[0])
+        self.assertEqual(self.ctl.abort(), 3)
+        await wait_for(lambda: self.source.restored == 1)
+        self.assertTrue(all(j.status == STATUS_CANCELLED for j in jobs))
+        self.assert_normal()
+
+    async def test_retune_cancelled_midway_is_repeated_by_the_next_job(self):
+        a, b, c = self.park(), self.park(freq=904.6), self.park(0.05)      # c wants the plan a had
+        await self.running(a)
+        self.source.retune_gate.clear()
+        self.ctl.cancel(a.id)
+        await wait_for(lambda: b.status == "running")
+        await asyncio.sleep(0.02)
+        self.ctl.cancel(b.id)                                              # leaves the radio stopped
+        await wait_for(lambda: b.status == STATUS_CANCELLED)
+        self.source.retune_gate.set()
+        await wait_for(lambda: c.status == STATUS_DONE)
+        self.assertEqual(len(self.source.plans), 2)                        # a and c both retuned
+
+    async def test_status_reports_restoring_while_still_isolated(self):
+        self.source.restore_gate.clear()
+        job = self.park(0.05)
+        await wait_for(lambda: self.source.restore_attempts == 1)
+        self.assertEqual(job.status, STATUS_DONE)
+        self.assertEqual(self.ctl.status()["mode"], "restoring")
+        self.assert_isolated()
+        self.source.restore_gate.set()
+        await wait_for(lambda: self.source.restored == 1)
+        self.assert_normal()
+
+    async def test_failed_restore_stays_isolated_and_keeps_retrying(self):
+        self.source.fail_restores = 7
+        self.park(0.05)
+        await wait_for(lambda: self.source.restore_attempts >= 4)
+        self.assertTrue(self.ctl.degraded)
+        self.assert_isolated()
+        await wait_for(lambda: self.source.restored == 1)
+        self.assertFalse(self.ctl.degraded)
+        self.assert_normal()
+
+    async def test_reduced_restore_is_never_reported_as_success(self):
+        actions = []
+        self.ctl._audit = lambda action, params: actions.append((action, params))
+        self.source.can_restore_reduced = True
+        self.source.fail_restores = 3
+        self.park(0.05)
+        await wait_for(lambda: self.source.reduced == 1)
+        await wait_for(lambda: self.ctl.mode == "normal")
+        self.assertTrue(self.ctl.status()["degraded"])
+        self.assertIn("main channel only", self.ctl.last_error)
+        self.assertNotIn("survey_normal_restored", [a for a, _ in actions])
+        self.park(0.05)                                  # the next survey gets the full plan back
+        await wait_for(lambda: self.source.restored == 1)
+        self.assertFalse(self.ctl.degraded)
+
+    async def check_shutdown(self):
+        tasks = [t for t in (self.ctl._worker, self.ctl._job_task) if t]
+        await asyncio.wait_for(self.ctl.stop(), 1)
+        self.assertTrue(all(t.done() for t in tasks))
+        self.assertTrue(self.source.stopped_while_blocked)
+        self.assert_isolated()
+        self.assertEqual(self.source.restored, 0)
+        with self.assertRaises(RuntimeError):
+            self.park()
+
+    async def test_shutdown_during_dwell(self):
+        job = self.park()
+        await self.running(job)
+        await self.check_shutdown()
+        self.assertEqual(job.status, STATUS_CANCELLED)
+
+    async def test_shutdown_during_retune(self):
+        self.source.retune_gate.clear()
+        job = self.park()
+        await wait_for(lambda: self.source.sink is not None)
+        await self.check_shutdown()
+        self.assertEqual(job.status, STATUS_CANCELLED)
+
+    async def test_shutdown_during_restore(self):
+        self.source.restore_gate.clear()
+        self.park(0.05)
+        await wait_for(lambda: self.source.restore_attempts == 1)
+        await self.check_shutdown()
+
+    async def test_shutdown_waits_for_a_job_that_is_slow_to_clean_up(self):
+        cleaned = []
+
+        async def slow_job(job):
+            try:
+                await asyncio.sleep(30)
+            finally:
+                await asyncio.sleep(0.05)
+                cleaned.append(job.id)
+
+        self.ctl._drive = slow_job
+        job = self.park()
+        await wait_for(lambda: job.status == "running")
+        await asyncio.sleep(0.01)
+        self.ctl._worker.cancel()                # without abort(): asyncio.wait() alone would orphan the job
+        await asyncio.gather(self.ctl._worker, return_exceptions=True)
+        self.assertEqual(cleaned, [job.id])
+        self.assertEqual(job.status, STATUS_CANCELLED)
+
+    async def test_shutdown_when_idle_leaves_the_radio_alone(self):
+        await self.ctl.stop()
+        self.assertIsNone(self.source.stopped_while_blocked)
+
+
 class DiscoveryTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         # test dwells are far shorter than the 1 s window in which a frame after a sync word change is treated as in-flight
@@ -299,7 +483,8 @@ class DiscoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res["status"], "found")
         p = res["parameters"]
         self.assertEqual((p["bw_khz"], p["sf"], p["sync_word"], p["modem"]), (125.0, 8, "34", "multi_sf"))
-        self.assertEqual(p["preamble_max_symbols"], 13)
+        self.assertEqual(p["preamble"]["rx_configured_symbols"], 16)
+        self.assertTrue(p["heard_in_wide_pass"])
         self.assertEqual(p["tx_freq_est_hz"], 906_200_000 + 1500)
         self.assertEqual(res["searched"][0]["stage"], "wide")
         self.assertNotIn("grid", [s["stage"] for s in res["searched"]])

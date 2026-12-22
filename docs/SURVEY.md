@@ -17,15 +17,23 @@ survey:
 
 While a job runs the unit is not receiving its normal channel: the decode pipeline, relay, MQTT and upstream see nothing,
 the wrapper refuses to transmit, and Meshradar shows a gap. When the queue is empty the service's own plan and sync word
-are restored (about 2.9 s). A job also ends on cancel, on error, or at its time limit. Every request is audited
+are restored (about 2.9 s). Frames stay diverted and TX stays refused until that restore succeeds. A job also ends on cancel, on error, or at its time limit. Every request is audited
 (`admin_audit.jsonl`). The service always boots in normal mode.
+
+- **Transmissions.** A packet already on air finishes before the first retune. One still waiting its turn is refused.
+- **Additional receive networks** are put back with their settings and counts. If the full plan does not restart after three
+  tries, the unit runs the main channel only and says so: `degraded` stays true, with the reason in `last_error`. The next
+  survey's restore tries the full plan again. If nothing restarts, the unit stays isolated and retries about every 30 s.
+- **Shutdown** stops the concentrator before the controller lets go of it.
+- **Restarting the concentrator** from the dashboard is refused during a job; abort the job first.
 
 ## Measured facts the API relies on (RAK2287, survey experiments E1 to E4)
 
 - A retune (any plan change) costs about 2.9 s of dead time. Changing only the sync word is about 1 ms.
 - The sync word is global: one value at a time for every channel, so a step with several sync words splits its dwell between them.
-- The 8 multi-SF channels are 125 kHz, hear every SF at once, and decode only preambles of 13 symbols or fewer.
-  Meshtastic's 16-symbol preamble is heard only by the single-SF channel.
+- The 8 multi-SF channels are 125 kHz, and hear every SF at once. Meshpoint sets their receive preamble to 16 symbols.
+  E3 heard nothing longer than 13 symbols on them, but that was measured before this setting existed, so it describes that
+  configuration and is not a hardware limit.
 - The single-SF channel (bandwidth 125, 250 or 500 kHz, one SF) reaches (1600 - bw) / 2 kHz either side of radio 0.
 - The chip does not report the preamble length and does not expose IQ. IQ comes from the RTL-SDR scout (lora-spectrum plugin).
 
@@ -33,7 +41,7 @@ are restored (about 2.9 s). A job also ends on cancel, on error, or at its time 
 
 | Route | Purpose |
 | --- | --- |
-| `GET /status` | mode (`normal`, `survey`, `park`, `discover`), current job, radio state, `degraded` |
+| `GET /status` | mode (`normal`, `survey`, `park`, `discover`, `restoring`), current job, radio state, `degraded` |
 | `GET /capabilities` | limits and the facts above, machine readable |
 | `POST /jobs` | `survey` (a list of steps, repeated) or `park` (one step) |
 | `POST /discover` | autonomous parameter search (below) |
@@ -59,7 +67,7 @@ curl -b cookie -X POST :8080/api/survey/jobs -H 'content-type: application/json'
 `seq, t, job, step, label, sync, near_switch, status (CRC_OK/CRC_BAD/NO_CRC), size, modem (multi_sf/single_sf/fsk), if_chain,
 freq_hz (channel centre), foff_hz, tx_freq_est_hz (channel minus offset: the transmitter's estimated frequency), bw_khz, sf, cr,
 rssi_channel, rssi_signal, snr, snr_min, snr_max, count_us (concentrator microsecond clock), fine_timestamp_ns,
-airtime_ms_8sym_preamble, preamble{max_symbols, source}` and for CRC_OK frames `head8, sha256_16, entropy, printable, class`
+airtime_ms_8sym_preamble, preamble{rx_configured_symbols, measured_symbols (always null)}` and for CRC_OK frames `head8, sha256_16, entropy, printable, class`
 (a rough protocol guess) and, only when the job asked and `allow_payload` is true, `payload_hex`.
 `near_switch` marks a frame within 1 s of a sync word change, which may have been in flight under the previous word.
 
@@ -68,7 +76,7 @@ airtime_ms_8sym_preamble, preamble{max_symbols, source}` and for CRC_OK frames `
 `POST /discover {"freq_mhz": 906.375, "hints": {"bw_khz": [250], "sf": [9, 11], "sync_words": ["2B"]}, "budget_s": 600}`
 runs, with no outside help: (1) a wide pass with the eight multi-SF channels rotating sync words, (2) if that finds nothing, a
 single-SF grid over bandwidth and SF in priority order (hints prune it), stopping at the first lock, (3) a confirmation park on
-the winner. The job result is `found` (parameters, evidence, confidence, a preamble bound), `weak` (only CRC_BAD or too few frames)
+the winner. The job result is `found` (parameters, evidence, confidence), `weak` (only CRC_BAD or too few frames)
 or `none`, plus the list of everything tried. A scout can pass its bandwidth and SF estimates as hints to cut the search from
 minutes to seconds. Defaults and the time estimate are returned when the job is created.
 

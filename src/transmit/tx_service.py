@@ -16,6 +16,7 @@ import time
 from dataclasses import dataclass
 from typing import Optional
 
+from src.hal.sx1302_access import TX_REFUSED_SURVEY
 from src.models.meshtastic_hardware import HW_MODEL_PORTDUINO
 from src.models.packet import Protocol
 from src.transmit.duty_cycle import DutyCycleTracker
@@ -872,6 +873,8 @@ class TxService:
             return "Configured TX power exceeds the selected region ceiling"
         if code == -2:
             return "Duty cycle limit reached"
+        if code == TX_REFUSED_SURVEY:
+            return "Radio is in use by a survey job"
         return f"Native transmission failed or did not complete (HAL code {code})"
 
     async def _send_native(self, packet, airtime_ms: int, *, trigger=None) -> int:
@@ -901,7 +904,7 @@ class TxService:
                     code = -1
                 # Failed completion can still have occupied airtime. Reserve it
                 # conservatively; a retry must not reset the duty-cycle budget.
-                if self._duty and code != -3:
+                if self._duty and code not in (-3, TX_REFUSED_SURVEY):
                     self._duty.record_tx(airtime_ms)
                 return code
 

@@ -14,6 +14,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from src.api.auth.dependencies import require_session
+from src.hal.sx1302_preamble import MESHTASTIC_PREAMBLE
 from src.survey import discovery
 from src.survey.models import (
     BANDWIDTHS_KHZ,
@@ -22,7 +23,6 @@ from src.survey.models import (
     KIND_PARK,
     KIND_SURVEY,
     MAX_STEPS,
-    MULTI_SF_MAX_PREAMBLE,
     RETUNE_DEAD_S,
     SF_MAX,
     SF_MIN,
@@ -104,6 +104,13 @@ def _steps(model_steps: list, max_dwell_s: float) -> list:
     return steps
 
 
+def _submit(ctl, job: Job) -> dict:
+    try:
+        return ctl.submit(job).to_dict()
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None
+
+
 @router.get("/status")
 async def status():
     if _controller is None:
@@ -119,12 +126,12 @@ async def capabilities():
         "retune_dead_s": RETUNE_DEAD_S, "sync_word_switch_ms": 1, "sync_word_scope": "global (all channels, E3): one word at a time",
         "common_sync_words": {"meshtastic": "2B", "lorawan_public": "34", "private": "12"},
         "multi_sf": {"channels": 8, "bw_khz": 125, "offsets_khz": list(CHANNEL_OFFSETS_KHZ), "sf": "all of 5-12 at once",
-                     "max_preamble_symbols": MULTI_SF_MAX_PREAMBLE},
+                     "rx_configured_preamble_symbols": MESHTASTIC_PREAMBLE},
         "single_sf": {"channels": 1, "bw_khz": list(BANDWIDTHS_KHZ), "reach_khz_either_side": {str(b): single_sf_reach_khz(b) for b in BANDWIDTHS_KHZ}},
         "frame_fields": ["status (CRC_OK/CRC_BAD/NO_CRC)", "freq_hz", "tx_freq_est_hz", "foff_hz", "bw_khz", "sf", "cr", "modem", "if_chain",
                          "rssi_channel", "rssi_signal", "snr", "snr_min", "snr_max", "count_us", "fine_timestamp_ns", "size", "head8",
-                         "sha256_16", "entropy", "printable", "class", "airtime_ms_8sym_preamble", "preamble.max_symbols"],
-        "not_available_from_the_concentrator": ["raw IQ", "exact preamble length (only a bound from the demodulator type)",
+                         "sha256_16", "entropy", "printable", "class", "airtime_ms_8sym_preamble", "preamble.rx_configured_symbols"],
+        "not_available_from_the_concentrator": ["raw IQ", "preamble length (only the receiver setting is known)",
                                                 "frames whose header the chip cannot parse"],
         "iq": {"source": "RTL-SDR scout (lora-spectrum plugin)", "available_here": False},
         "limits": {"max_job_s": _config.max_job_s if _config else None, "max_steps": MAX_STEPS,
@@ -146,7 +153,7 @@ async def create_job(body: JobRequest, claims=Depends(require_session)):
     if job.estimated_s() > _config.max_job_s and body.max_total_s is None:
         raise HTTPException(status_code=422, detail="estimated %.0f s exceeds max_job_s %d; shorten it or set max_total_s"
                             % (job.estimated_s(), _config.max_job_s))
-    return ctl.submit(job).to_dict()
+    return _submit(ctl, job)
 
 
 @router.post("/discover", status_code=201)
@@ -164,7 +171,7 @@ async def discover(body: DiscoverRequest, claims=Depends(require_session)):
     params["budget_s"] = min(cfg["budget_s"], float(_config.max_job_s))
     params["estimate_s"] = round(discovery.estimate_s(cfg), 1)
     job = Job(kind=KIND_DISCOVER, params=params, name=body.name, store_payload=body.store_payload, requested_by=_user(claims))
-    return ctl.submit(job).to_dict()
+    return _submit(ctl, job)
 
 
 @router.get("/jobs")

@@ -12,7 +12,7 @@ import time
 from collections import Counter, deque
 from typing import Optional
 
-from src.survey.models import MULTI_SF_MAX_PREAMBLE
+from src.hal.sx1302_preamble import MESHTASTIC_PREAMBLE
 
 STATUS_OK, STATUS_BAD, STATUS_NO_CRC = "CRC_OK", "CRC_BAD", "NO_CRC"
 _CR_NAMES = {1: "4/5", 2: "4/6", 3: "4/7", 4: "4/8"}
@@ -63,11 +63,12 @@ def classify(size: int, head: bytes, printable: float, entropy: float, sync: int
     return "other"
 
 
-def preamble_info(modem: str, bw_khz: float) -> dict:
-    """What can honestly be said about the preamble. The SX1302 reports neither its length nor raw IQ (E3)."""
-    if modem == "multi_sf":
-        return {"max_symbols": MULTI_SF_MAX_PREAMBLE, "source": "decoded by a multi-SF demodulator (E3: those lock to 13 symbols or fewer)"}
-    return {"max_symbols": None, "source": "single-SF demodulator; the HAL does not report preamble length"}
+def preamble_info() -> dict:
+    """The SX1302 does not report a frame's preamble length, so give the receiver's setting and claim no bound.
+
+    The wrapper writes and verifies this setting on every start, for both kinds of demodulator.
+    """
+    return {"rx_configured_symbols": MESHTASTIC_PREAMBLE, "measured_symbols": None}
 
 
 def make_record(frame, ctx: dict, store_payload: bool) -> dict:
@@ -90,7 +91,7 @@ def make_record(frame, ctx: dict, store_payload: bool) -> dict:
         "snr": round(frame.snr, 1), "snr_min": round(frame.snr_min, 1), "snr_max": round(frame.snr_max, 1),
         "count_us": frame.count_us, "fine_timestamp_ns": frame.fine_timestamp_ns,
         "airtime_ms_8sym_preamble": airtime_ms(frame.spreading_factor, bw, frame.coderate, frame.size),
-        "preamble": preamble_info(modem, bw),
+        "preamble": preamble_info(),
     }
     if status == STATUS_OK:
         head = payload[:8]

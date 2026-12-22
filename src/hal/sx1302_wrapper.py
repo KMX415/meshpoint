@@ -15,7 +15,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from typing import Optional
 
-from src.hal.sx1302_access import serialized_hal, send_immediate
+from src.hal.sx1302_access import TX_REFUSED_SURVEY, serialized_hal, send_immediate
 from src.hal.concentrator_config import ConcentratorChannelPlan
 from src.hal.sx1302_signatures import apply_signatures
 from src.hal.sx1302_preamble import (
@@ -159,7 +159,7 @@ class SX1302Wrapper:
         self._unknown_status_count = 0
         self._spectral_scan: Optional[SX1302SpectralScan] = None
         self._sx1261_configured = False
-        # Set by the survey controller while the radio is not in normal operation; send() then refuses.
+        # True while a survey owns the radio; see set_tx_blocked().
         self.tx_blocked = False
 
     @serialized_hal
@@ -499,13 +499,15 @@ class SX1302Wrapper:
         Returns LGW_HAL_SUCCESS (0) on success, negative on error.
         """
         if self.tx_blocked:
-            logger.warning("TX refused: the radio is in a survey mode")
-            return LGW_HAL_ERROR
+            logger.warning("TX refused: a survey owns the radio")
+            return TX_REFUSED_SURVEY
         if not self._started:
             raise RuntimeError("Concentrator not started, cannot transmit")
 
         result = send_immediate(self, tx_pkt)
-        if result != LGW_HAL_SUCCESS:
+        if result == TX_REFUSED_SURVEY:
+            logger.warning("TX refused: a survey took the radio while this packet was queued")
+        elif result != LGW_HAL_SUCCESS:
             logger.error("lgw_send failed (code %d)", result)
         else:
             logger.info(
@@ -513,6 +515,11 @@ class SX1302Wrapper:
                 tx_pkt.freq_hz, tx_pkt.datarate, tx_pkt.size,
             )
         return result
+
+    @serialized_hal
+    def set_tx_blocked(self, blocked: bool) -> None:
+        """Refuse (or allow) sends. Under HAL_LOCK, so once this returns no later lgw_send can start."""
+        self.tx_blocked = blocked
 
     @serialized_hal
     def get_tx_status(self, rf_chain: int = 0) -> int:
