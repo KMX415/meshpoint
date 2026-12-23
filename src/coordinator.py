@@ -630,10 +630,10 @@ class PipelineCoordinator:
             if self._mqtt.connect():
                 logger.info(
                     f" {CYAN}--{RESET} {GREEN}MQTT{RESET}     "
-                    f"publisher started as {self._mqtt.gateway_id}"
+                    f"publisher loop started for {self._mqtt.gateway_id}"
                 )
             else:
-                logger.warning("MQTT publisher failed to connect, continuing without MQTT")
+                logger.warning("MQTT publisher failed to start, continuing without MQTT")
                 self._mqtt = None
         except Exception:
             logger.exception("MQTT setup failed, continuing without MQTT")

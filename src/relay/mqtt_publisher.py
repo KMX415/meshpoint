@@ -68,6 +68,7 @@ class MqttPublisher:
         self._blocked_destination_count = 0
         self._last_privacy_log_monotonic = None
         self._disconnect_count = 0
+        self._retry_logged = False
         self._last_connect_rc: int | None = None
         self._last_disconnect_rc: int | None = None
         self._last_publish_monotonic: float | None = None
@@ -130,6 +131,7 @@ class MqttPublisher:
         }
 
     def connect(self) -> bool:
+        """Start the MQTT loop. Only a successful CONNACK sets connected."""
         if not PAHO_AVAILABLE:
             logger.error(
                 "paho-mqtt not installed. Run: "
@@ -145,6 +147,7 @@ class MqttPublisher:
                 protocol=paho_mqtt.MQTTv311,
             )
             self._client.on_connect = self._on_connect
+            self._client.on_connect_fail = self._on_connect_fail
             self._client.on_disconnect = self._on_disconnect
 
             if self._config.username:
@@ -160,10 +163,16 @@ class MqttPublisher:
                     self._client.tls_set()
                 logger.info("MQTT TLS enabled for %s:%d", self._config.broker, self._config.port)
 
-            self._client.connect(
+            # A blocking connect can fail before the retry loop exists at boot.
+            # Let Paho own both the first attempt and subsequent reconnects.
+            self._client.reconnect_delay_set(min_delay=1, max_delay=120)
+            self._client.connect_async(
                 self._config.broker, self._config.port, keepalive=60
             )
-            self._client.loop_start()
+            rc = self._client.loop_start()
+            if rc != paho_mqtt.MQTT_ERR_SUCCESS:
+                logger.error("MQTT network loop failed to start (rc=%s)", rc)
+                return False
             logger.info(
                 "MQTT connecting to %s:%d as %s",
                 self._config.broker, self._config.port, self._gateway_id,
@@ -179,9 +188,10 @@ class MqttPublisher:
 
     def disconnect(self) -> None:
         if self._client:
-            self._client.loop_stop()
             self._client.disconnect()
+            self._client.loop_stop()
             self._connected = False
+            self._connected_since_monotonic = None
             logger.info("MQTT disconnected")
 
     def publish(self, packet: Packet) -> bool:
@@ -333,9 +343,15 @@ class MqttPublisher:
 
         return messages
 
+    def _on_connect_fail(self, client, userdata) -> None:
+        if not self._retry_logged:
+            logger.warning("MQTT broker unreachable, retrying in background")
+            self._retry_logged = True
+
     def _on_connect(self, client, userdata, flags, rc) -> None:
         self._last_connect_rc = rc
         if rc == 0:
+            self._retry_logged = False
             self._connected = True
             self._connected_since_monotonic = time.monotonic()
             logger.info("MQTT publisher started as %s", self._gateway_id)
