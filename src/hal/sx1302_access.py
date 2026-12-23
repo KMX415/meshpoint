@@ -13,6 +13,8 @@ TX_SCHEDULED = 3
 TX_EMITTING = 4
 POLL_SECONDS = 0.01
 BUSY_TIMEOUT_SECONDS = 10.0
+# Returned instead of sending while a survey owns the radio; nothing was transmitted.
+TX_REFUSED_SURVEY = -5
 
 
 def serialized_hal(method):
@@ -21,6 +23,14 @@ def serialized_hal(method):
         with HAL_LOCK:
             return method(self, *args, **kwargs)
     return call
+
+
+def wait_tx_idle(timeout: float) -> bool:
+    """Block until no native transmission owns the radio. False if one still does after *timeout*."""
+    if not TX_LOCK.acquire(timeout=timeout):
+        return False
+    TX_LOCK.release()
+    return True
 
 
 def send_immediate(wrapper, packet):
@@ -39,6 +49,10 @@ def send_immediate(wrapper, packet):
             with HAL_LOCK:
                 if not wrapper._started:
                     raise RuntimeError("Concentrator not started, cannot transmit")
+                # Checked under the lock that also covers lgw_send, so a send that queued
+                # before a survey engaged can never reach the radio afterwards.
+                if wrapper.tx_blocked:
+                    return TX_REFUSED_SURVEY
                 state = wrapper.get_tx_status(packet.rf_chain)
                 if state == TX_FREE:
                     airtime = wrapper.get_time_on_air(packet) / 1000.0

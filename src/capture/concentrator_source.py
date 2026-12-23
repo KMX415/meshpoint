@@ -10,11 +10,13 @@ import asyncio
 import logging
 import os
 from copy import deepcopy
+from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, AsyncIterator, Optional
+from typing import TYPE_CHECKING, AsyncIterator, Callable, Optional
 
 from src.capture.base import CaptureSource
 from src.hal.concentrator_config import ConcentratorChannelPlan
+from src.hal.sx1302_access import wait_tx_idle
 from src.hal.sx1302_wrapper import BW_MAP, SX1302Wrapper
 from src.models.packet import Protocol, RawCapture
 from src.models.signal import SignalMetrics
@@ -28,6 +30,19 @@ logger = logging.getLogger(__name__)
 
 # Semtech HAL receive coding-rate enum, independent of the TX configuration.
 _RX_CODING_RATES = {1: "4/5", 2: "4/6", 3: "4/7", 4: "4/8"}
+
+# How long a survey waits for a transmission already on air (longest LoRa airtime plus the HAL's own limits).
+SURVEY_TX_DRAIN_S = 25.0
+
+
+@dataclass(frozen=True)
+class _NormalReceive:
+    """Receive state in force before a survey, to be put back unchanged."""
+
+    plan: ConcentratorChannelPlan
+    rows: list
+    error: Optional[str]
+    syncword: int
 
 
 class ConcentratorCaptureSource(CaptureSource):
@@ -74,6 +89,9 @@ class ConcentratorCaptureSource(CaptureSource):
         self._running = False
         self._restart_lock = asyncio.Lock()
         self._restarting = False
+        # With a sink set, a survey owns the radio: frames go to it and not to the normal pipeline.
+        self._survey_normal: Optional[_NormalReceive] = None
+        self._survey_sink: Optional[Callable[[list], None]] = None
 
     @staticmethod
     def _resolve_channel_plan(
@@ -227,6 +245,8 @@ class ConcentratorCaptureSource(CaptureSource):
     async def restart_pipeline(self) -> None:
         """Stop RX, reset the SX1302, and restart without restarting meshpoint."""
         async with self._restart_lock:
+            if self.survey_engaged:
+                raise RuntimeError("A survey owns the radio; abort it before restarting the concentrator")
             self._receive_epoch.active = False
             self._restarting = True
             self._running = False
@@ -243,11 +263,116 @@ class ConcentratorCaptureSource(CaptureSource):
             finally:
                 self._restarting = False
 
+    # -- survey controller interface ---------------------------------------------------
+
+    @property
+    def wrapper(self) -> SX1302Wrapper:
+        return self._wrapper
+
+    @property
+    def survey_engaged(self) -> bool:
+        return self._survey_sink is not None
+
+    async def engage_survey(self, sink: Callable[[list], None]) -> None:
+        """Isolate the radio: frames of every CRC state go to *sink*, and nothing is transmitted.
+
+        Captures already queued lose TX permission, sends still waiting are refused, and a transmission
+        already on air is allowed to finish before this returns. Only a restore lifts the isolation.
+        """
+        async with self._restart_lock:
+            if not self._running:
+                raise RuntimeError("concentrator capture is not running")
+            if self._survey_normal is None:
+                self._survey_normal = _NormalReceive(
+                    self._channel_plan, self._receive_rows, self._receive_error, self._syncword,
+                )
+            self._receive_epoch.active = False
+            self._survey_sink = sink
+            self._wrapper.set_tx_blocked(True)
+            if not await asyncio.to_thread(wait_tx_idle, SURVEY_TX_DRAIN_S):
+                raise RuntimeError("a transmission did not finish; survey not started")
+
+    async def apply_plan(self, plan: ConcentratorChannelPlan, syncword: int) -> None:
+        """Restart the concentrator on a survey plan (about 2.9 s on the RAK, measured in E1).
+
+        Fails rather than falling back, and leaves the additional receive networks' settings alone.
+        """
+        async with self._restart_lock:
+            if not self.survey_engaged:
+                raise RuntimeError("no survey owns the radio")
+            await self._swap_plan(plan, syncword)
+
+    async def restore_normal(self) -> None:
+        """Put back exactly what was running before the survey, then lift the isolation.
+
+        Raises, still isolated, if that plan does not start. It never falls back silently.
+        """
+        async with self._restart_lock:
+            normal = self._survey_normal
+            if normal is None:
+                return
+            await self._swap_plan(normal.plan, normal.syncword)
+            self._receive_rows, self._receive_error = normal.rows, normal.error
+            self._survey_normal = None
+            self._release_survey()
+
+    @property
+    def can_restore_reduced(self) -> bool:
+        """True when additional networks are configured, so main-only reception is a real alternative."""
+        return self._explicit_receive and bool(self._survey_normal and self._survey_normal.rows)
+
+    async def restore_reduced(self) -> None:
+        """Last resort after restore_normal() keeps failing: main channel only, reported as an error.
+
+        The full state is kept, so the next survey's restore tries it again.
+        """
+        async with self._restart_lock:
+            if not self.can_restore_reduced:
+                raise RuntimeError("no reduced plan to fall back to")
+            await self._swap_plan(deepcopy(self._fallback_plan), self._survey_normal.syncword)
+            self._receive_rows = []
+            self._receive_error = "Additional receive failed to restart after a survey; running main channel only"
+            self._release_survey()
+
+    async def _swap_plan(self, plan: ConcentratorChannelPlan, syncword: int) -> None:
+        """Restart on *plan*, keeping the coordinator's packet iterator alive. Caller holds the lock."""
+        if not self._running:
+            raise RuntimeError("concentrator capture is stopped")
+        self._restarting = True
+        try:
+            await asyncio.sleep(0.05)
+            self._wrapper.stop()
+            await asyncio.sleep(0.1)
+            self._channel_plan, self._syncword = plan, syncword
+            try:
+                await self._start_plan()
+            except Exception:
+                self._wrapper.stop()
+                raise
+        finally:
+            self._restarting = False
+
+    def _release_survey(self) -> None:
+        self._receive_epoch = ReceiveEpoch()
+        self._survey_sink = None
+        self._wrapper.set_tx_blocked(False)
+
+    def set_syncword_runtime(self, syncword: int) -> None:
+        """Change the receive sync word without a restart (about 1 ms, E2). It is global to all channels (E3)."""
+        self._syncword = syncword
+        self._wrapper.set_syncword(syncword)
+
     async def packets(self) -> AsyncIterator[RawCapture]:
         poll_count = 0
         while self._running or self._restarting:
             if self._restarting:
                 await asyncio.sleep(self._poll_interval)
+                continue
+            if self._survey_sink is not None:
+                frames = self._wrapper.receive_raw()
+                if frames:
+                    self._survey_sink(frames)
+                await asyncio.sleep(0.005)
                 continue
             raw_packets = self._wrapper.receive()
             poll_count += 1
