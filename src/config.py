@@ -3,6 +3,7 @@ from __future__ import annotations
 import dataclasses
 import logging
 import os
+import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -252,7 +253,7 @@ class MqttConfig:
     broker: str = "mqtt.meshtastic.org"
     port: int = 1883
     username: str = "meshdev"
-    password: str = "large4cats"
+    password: str = field(default="large4cats", repr=False)
     topic_root: str = "msh"
     region: str = "US"
     tls_enabled: bool = False
@@ -268,6 +269,69 @@ class MqttConfig:
     map_reporting_enabled: bool = False
     map_report_interval_seconds: int = 3600
     map_report_position_precision: int = 14
+    # The ordinary packet stream and its JSON mirror are independent of HA.
+    publish_packets: bool = True
+
+
+def secondary_mqtt_defaults() -> MqttConfig:
+    """An unused second slot must not inherit credentials or publish policy."""
+    return MqttConfig(
+        broker="", username="", password="", publish_channels=[],
+        location_precision="none", publish_packets=False,
+    )
+
+
+def valid_secondary_mqtt(mqtt: MqttConfig) -> bool:
+    """Check the opt-in slot strictly, including hand-written YAML values."""
+    if not all(type(flag) is bool for flag in (
+        mqtt.enabled, mqtt.tls_enabled, mqtt.publish_packets, mqtt.publish_json,
+        mqtt.homeassistant_discovery, mqtt.map_reporting_enabled,
+    )):
+        return False
+    if mqtt.map_reporting_enabled or mqtt.location_precision not in ("none", "approximate", "exact"):
+        return False
+    if not all(isinstance(value, str) and "\0" not in value for value in (
+        mqtt.broker, mqtt.username, mqtt.password, mqtt.topic_root, mqtt.region, mqtt.tls_ca_cert,
+    )):
+        return False
+    if re.search(r"[\s/@?#]", mqtt.broker) or not mqtt.topic_root.strip().strip("/"):
+        return False
+    if mqtt.gateway_id is not None and (
+        not isinstance(mqtt.gateway_id, str)
+        or (mqtt.gateway_id and not re.fullmatch(r"!?[0-9a-fA-F]{8}", mqtt.gateway_id))
+    ):
+        return False
+    if not isinstance(mqtt.publish_channels, list) or not all(
+        isinstance(name, str) and name.strip() for name in mqtt.publish_channels
+    ):
+        return False
+    if any(re.search(r"[+#\x00-\x1f]", value) for value in (
+        mqtt.topic_root, mqtt.region, *mqtt.publish_channels,
+    )):
+        return False
+    if not (
+        type(mqtt.port) is int and 1 <= mqtt.port <= 65535
+        and type(mqtt.map_report_interval_seconds) is int
+        and 3600 <= mqtt.map_report_interval_seconds <= 604800
+        and type(mqtt.map_report_position_precision) is int
+        and 12 <= mqtt.map_report_position_precision <= 15
+    ):
+        return False
+    return not mqtt.enabled or bool(
+        mqtt.broker and mqtt.publish_channels and (mqtt.publish_packets or mqtt.homeassistant_discovery)
+    )
+
+
+def mqtt_ha_conflict(first: MqttConfig, second: MqttConfig) -> bool:
+    """HA uses shared retained topics even when packet topic roots differ."""
+    for slot in (first, second):
+        if slot.enabled is not True or slot.homeassistant_discovery is not True:
+            return False
+        if not isinstance(slot.broker, str):
+            return False
+    first_host = first.broker.strip().rstrip(".").casefold()
+    second_host = second.broker.strip().rstrip(".").casefold()
+    return first.port == second.port and first_host == second_host
 
 
 @dataclass
@@ -401,6 +465,7 @@ class AppConfig:
     web_auth: WebAuthConfig = field(default_factory=WebAuthConfig)
     location: LocationConfig = field(default_factory=LocationConfig)
     metrics: MetricsConfig = field(default_factory=MetricsConfig)
+    mqtt_secondary: MqttConfig = field(default_factory=secondary_mqtt_defaults)
 
 
 def _resolve_radio_frequency(radio: "RadioConfig", channel_name: str = "LongFast") -> None:
@@ -451,6 +516,9 @@ def _merge_dataclass(instance, overrides: dict):
             continue
         if isinstance(instance, DashboardConfig) and key == "web_terminal_enabled":
             instance.web_terminal_enabled = value is True
+            continue
+        if isinstance(instance, MqttConfig) and key == "publish_packets":
+            instance.publish_packets = value is True
             continue
         if isinstance(instance, MeshcoreUsbConfig) and key == "serial_compatibility":
             if value not in ("automatic", "library_default"):
@@ -531,6 +599,19 @@ def _apply_yaml(cfg: AppConfig, path: Path) -> None:
 
     unknown_keys: list[str] = []
     for section_name, section_value in raw.items():
+        if section_name == "mqtt_secondary":
+            if isinstance(section_value, dict) and section_value.keys() <= {
+                f.name for f in dataclasses.fields(MqttConfig)
+            }:
+                candidate = dataclasses.replace(cfg.mqtt_secondary, **section_value)
+                if valid_secondary_mqtt(candidate):
+                    # Even a YAML alias must not share a mutable channel list.
+                    candidate.publish_channels = list(candidate.publish_channels)
+                    cfg.mqtt_secondary = candidate
+                    continue
+            logger.warning("Invalid mqtt_secondary in %s. Secondary MQTT disabled.", path)
+            cfg.mqtt_secondary = secondary_mqtt_defaults()
+            continue
         if section_name == "additional_receive":
             from src.radio.additional_receive import AdditionalReceive
             cfg.additional_receive = AdditionalReceive.model_validate(section_value).model_dump()
@@ -558,6 +639,10 @@ def _apply_yaml(cfg: AppConfig, path: Path) -> None:
 
     if serial_devices is not None:
         cfg.capture.serial = serial_devices
+
+    if mqtt_ha_conflict(cfg.mqtt, cfg.mqtt_secondary):
+        logger.warning("Duplicate Home Assistant broker in %s. Secondary MQTT disabled.", path)
+        cfg.mqtt_secondary.enabled = False
 
     if unknown_keys:
         logger.warning(
@@ -631,12 +716,14 @@ def saved_plugin_section(plugin_id: str, fallback: object = None) -> dict:
 
 def save_section_to_yaml(
     section: str, values: dict | bool, *, merge_subsection: str | None = None,
+    replace_section: bool = False,
 ) -> None:
     """Merge values into a section of local.yaml without destroying other sections.
 
     Reads the existing file (if any), updates only the specified section,
     and writes back. Creates the file if it doesn't exist.
     A boolean replaces a top-level permission flag instead of merging a mapping.
+    Use replace_section for a complete validated section to discard stale fields.
     """
     path = _get_local_yaml_path()
     existing: dict = {}
@@ -646,13 +733,14 @@ def save_section_to_yaml(
 
     if section not in existing:
         existing[section] = {}
-    if isinstance(existing[section], dict) and isinstance(values, dict):
+    if not replace_section and isinstance(existing[section], dict) and isinstance(values, dict):
         # Partial settings forms must preserve fields they do not manage.
         if merge_subsection and merge_subsection in values:
             saved = existing[section].get(merge_subsection)
             if isinstance(saved, dict):
                 values = {**values, merge_subsection: {**saved, **values[merge_subsection]}}
-        existing[section].update(values)
+        # Replace the mapping so a YAML alias cannot also update another slot.
+        existing[section] = {**existing[section], **values}
     else:
         existing[section] = values
 

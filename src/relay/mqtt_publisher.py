@@ -17,10 +17,12 @@ import json
 import logging
 import time
 from datetime import datetime, timezone
+from threading import Lock
 from typing import Optional
 
 from src.config import MqttConfig
 from src.models.packet import Packet, PacketType, Protocol
+from src.radio.receive_policy import permits_packet_tx
 from src.relay.channel_resolver import ChannelResolver
 from src.relay.mqtt_privacy import is_broadcast, prepare_packet
 from src.relay.map_report import MapReportData, build_map_report_message
@@ -56,8 +58,13 @@ class MqttPublisher:
         device_name: str,
         channel_keys: Optional[dict[str, str]] = None,
         own_node_id: Optional[int] = None,
+        *,
+        secondary: bool = False,
     ):
         self._config = config
+        self._secondary = secondary
+        self._restart_required = False
+        self._output_lock = Lock()
         self._own_node_id = own_node_id
         self._blocked_opt_out_count = 0
         self._last_opt_out_log_monotonic = None
@@ -113,6 +120,7 @@ class MqttPublisher:
         """Live broker connection stats for the Configuration dashboard."""
         return {
             "connected": self._connected,
+            "restart_required": self._restart_required,
             "publish_count": self._publish_count,
             "blocked_destination_count": self._blocked_destination_count,
             "blocked_opt_out_count": self._blocked_opt_out_count,
@@ -132,6 +140,8 @@ class MqttPublisher:
 
     def connect(self) -> bool:
         """Start the MQTT loop. Only a successful CONNACK sets connected."""
+        if self._restart_required or self._config.enabled is not True:
+            return False
         if not PAHO_AVAILABLE:
             logger.error(
                 "paho-mqtt not installed. Run: "
@@ -141,6 +151,10 @@ class MqttPublisher:
 
         try:
             session_id = f"meshpoint-{self._gateway_id[1:]}"
+            # Two sessions may share a broker and gateway. Keep the primary's
+            # existing client ID and never change the on-wire gateway identity.
+            if self._secondary:
+                session_id += "-2"
             self._client = paho_mqtt.Client(
                 CallbackAPIVersion.VERSION1,
                 client_id=session_id,
@@ -186,24 +200,46 @@ class MqttPublisher:
             logger.exception("MQTT connection failed")
             return False
 
+    def _mark_disconnected(self) -> None:
+        self._connected = False
+        self._connected_since_monotonic = None
+        self._ha_discovery = None
+
+    def pause_until_restart(self) -> None:
+        """Stop all new publications before waiting for the old network loop to exit."""
+        with self._output_lock:
+            self._restart_required = True
+            self._mark_disconnected()
+
     def disconnect(self) -> None:
-        if self._client:
-            self._client.disconnect()
-            self._client.loop_stop()
-            self._connected = False
-            self._connected_since_monotonic = None
+        with self._output_lock:
+            client, self._client = self._client, None
+            self._mark_disconnected()
+        # Never join the Paho callback thread while holding its output lock.
+        if client:
+            try:
+                client.disconnect()
+            finally:
+                client.loop_stop()
             logger.info("MQTT disconnected")
 
     def publish(self, packet: Packet) -> bool:
         """Publish a packet if it passes the two-gate safety check."""
-        if not self._connected or not self._client:
+        if not self._connected or not permits_packet_tx(packet):
             return False
 
         if not self._passes_safety_gates(packet):
             return False
 
         packet = prepare_packet(packet, self._config.location_precision)
-        messages = self._format_packet(packet)
+        with self._output_lock:
+            if self._restart_required or not self._connected or not self._client:
+                return False
+            return self._publish_prepared(packet)
+
+    def _publish_prepared(self, packet: Packet) -> bool:
+        stream_enabled = self._config.publish_packets is True
+        messages = self._format_packet(packet) if stream_enabled else []
         published = False
         for msg in messages:
             result = self._client.publish(msg.topic, msg.payload, qos=1)
@@ -211,27 +247,31 @@ class MqttPublisher:
             if result.rc == paho_mqtt.MQTT_ERR_SUCCESS:
                 published = True
 
-        if published:
-            self._publish_count += 1
-            self._last_publish_monotonic = time.monotonic()
-            logger.debug("MQTT published %s (%s)", packet.packet_id, packet.packet_type.value)
         discovery = self._ha_discovery
-        if discovery and self._config.homeassistant_discovery:
-            if published:
-                discovery.announce_node(packet)
-                discovery.publish_state(packet)
-            # Clear a hidden or invalid fix even if the stream wasn't published.
-            if _reports_position(packet) and not (
+        if discovery and self._config.homeassistant_discovery is True:
+            position = _reports_position(packet)
+            has_state = position or packet.packet_type == PacketType.TELEMETRY
+            # Withdrawing retained state is not a published packet, and must
+            # still happen on a failed stream publish.
+            if position and not (
                 packet.decoded_payload and packet.decoded_payload.get("latitude") is not None
                 and packet.decoded_payload.get("longitude") is not None
             ):
                 discovery.clear_position(packet.source_id)
+            elif published or (not stream_enabled and has_state):
+                discovery.announce_node(packet)
+                state_published = discovery.publish_state(packet)
+                published = published or state_published
 
+        if published:
+            self._publish_count += 1
+            self._last_publish_monotonic = time.monotonic()
+            logger.debug("MQTT published %s (%s)", packet.packet_id, packet.packet_type.value)
         return published
 
     def publish_map_report(self, report: MapReportData) -> bool:
         """Publish this Meshpoint's opt-in, MQTT-only map report."""
-        if not self._connected or not self._client:
+        if self._secondary or not self._connected or self._config.enabled is not True:
             return False
 
         try:
@@ -240,9 +280,12 @@ class MqttPublisher:
                 topic_root=self._config.topic_root,
                 mqtt_region=self._config.region,
             )
-            result = self._client.publish(
-                message.topic, message.payload, qos=1
-            )
+            with self._output_lock:
+                if self._restart_required or not self._connected or not self._client:
+                    return False
+                result = self._client.publish(
+                    message.topic, message.payload, qos=1
+                )
         except Exception:
             logger.exception("MQTT map report build/publish failed")
             return False
@@ -262,7 +305,7 @@ class MqttPublisher:
         return True
 
     def _passes_safety_gates(self, packet: Packet) -> bool:
-        if packet.channel_unverified or not self._config.enabled:
+        if packet.channel_unverified or self._config.enabled is not True:
             return False
         if not is_broadcast(packet):
             self._blocked_destination_count += 1
@@ -344,29 +387,37 @@ class MqttPublisher:
         return messages
 
     def _on_connect_fail(self, client, userdata) -> None:
+        if self._restart_required or client is not self._client:
+            return
         if not self._retry_logged:
             logger.warning("MQTT broker unreachable, retrying in background")
             self._retry_logged = True
 
     def _on_connect(self, client, userdata, flags, rc) -> None:
-        self._last_connect_rc = rc
-        if rc == 0:
-            self._retry_logged = False
-            self._connected = True
-            self._connected_since_monotonic = time.monotonic()
-            logger.info("MQTT publisher started as %s", self._gateway_id)
-            logger.debug("MQTT connected to broker=%s", self._config.broker)
-            self._ha_discovery = None
-            if self._config.homeassistant_discovery and self._client:
-                self._ha_discovery = HomeAssistantDiscovery(self._client, self._gateway_id)
-        else:
-            self._connected = False
-            logger.warning("MQTT connection refused (rc=%d)", rc)
+        with self._output_lock:
+            if not self._restart_required and client is self._client:
+                self._last_connect_rc = rc
+                self._mark_disconnected()
+                if rc != 0:
+                    logger.warning("MQTT connection refused (rc=%d)", rc)
+                    return
+                self._retry_logged = False
+                if self._config.homeassistant_discovery is True and client:
+                    self._ha_discovery = HomeAssistantDiscovery(client, self._gateway_id)
+                self._connected_since_monotonic = time.monotonic()
+                self._connected = True
+                logger.info("MQTT publisher started as %s", self._gateway_id)
+                logger.debug("MQTT connected to broker=%s", self._config.broker)
+                return
+        # A late CONNACK must not revive the previous destination after a save.
+        if client and rc == 0:
+            client.disconnect()
 
     def _on_disconnect(self, client, userdata, rc) -> None:
-        self._connected = False
+        if self._restart_required or client is not self._client:
+            return
+        self._mark_disconnected()
         self._last_disconnect_rc = rc
-        self._connected_since_monotonic = None
         if rc != 0:
             self._disconnect_count += 1
             logger.warning("MQTT unexpected disconnect (rc=%d), auto-reconnecting", rc)
@@ -407,7 +458,7 @@ class HomeAssistantDiscovery:
         self._announced_sensors: set[tuple[str, str]] = set()
 
     def announce_node(self, packet: Packet) -> None:
-        if not packet.decoded_payload:
+        if not packet.decoded_payload or not packet.source_id:
             return
 
         node_id = packet.source_id
@@ -427,10 +478,10 @@ class HomeAssistantDiscovery:
             if result.rc == 0:
                 self._announced_sensors.add(sensor)
 
-    def publish_state(self, packet: Packet) -> None:
+    def publish_state(self, packet: Packet) -> bool:
         """Publish retained state for Home Assistant discovery topics."""
         if not packet.decoded_payload or not packet.source_id:
-            return
+            return False
 
         node_id = packet.source_id
         payload = packet.decoded_payload
@@ -451,19 +502,19 @@ class HomeAssistantDiscovery:
             }
             if state:
                 topic = f"meshpoint/{node_id}/telemetry"
-                self._client.publish(
+                return self._client.publish(
                     topic,
                     json.dumps(state),
                     qos=1,
                     retain=True,
-                )
-            return
+                ).rc == 0
+            return False
 
         if _reports_position(packet):
             lat = payload.get("latitude")
             lon = payload.get("longitude")
             if lat is None or lon is None:
-                return
+                return False
             position = {
                 "latitude": lat,
                 "longitude": lon,
@@ -472,12 +523,13 @@ class HomeAssistantDiscovery:
             if alt is not None:
                 position["altitude"] = alt
             topic = f"meshpoint/{node_id}/position"
-            self._client.publish(
+            return self._client.publish(
                 topic,
                 json.dumps(position),
                 qos=1,
                 retain=True,
-            )
+            ).rc == 0
+        return False
 
     def clear_position(self, node_id: str) -> None:
         if node_id:

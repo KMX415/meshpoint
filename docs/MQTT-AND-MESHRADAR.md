@@ -1,16 +1,9 @@
 # MQTT and Meshradar
 
-Meshpoint can publish captured packets to two independent destinations:
-
-1. **Meshradar cloud** ([meshradar.io](https://meshradar.io)): the project's
-   first-party platform. Aggregated multi-Meshpoint maps, fleet management,
-   leaderboards, packet history, remote commands.
-2. **Public MQTT brokers** (e.g. `mqtt.meshtastic.org`): the community
-   Meshtastic ecosystem. Feeds tools like meshmap.net, NHmesh.live, Liam
-   Cottle's map, Home Assistant integrations.
-
-These are independent. You can run with neither, either, or both. This
-document explains what each does, what data flows where, and how to choose.
+Meshpoint can send data to Meshradar and to as many as two MQTT brokers.
+Each destination has its own settings. For example, you can send eligible
+LongFast broadcasts to the community broker and only sensor readings to
+Home Assistant on your LAN. You can also run either MQTT connection alone.
 For configuration syntax see [Configuration > Upstream](CONFIGURATION.md#upstream-cloud)
 and [Configuration > MQTT](CONFIGURATION.md#mqtt-feed).
 
@@ -18,11 +11,11 @@ and [Configuration > MQTT](CONFIGURATION.md#mqtt-feed).
 
 ## Side-by-Side
 
-| | Meshradar (`upstream`) | Community MQTT (`mqtt`) |
+| | Meshradar (`upstream`) | MQTT (`mqtt` and `mqtt_secondary`) |
 |---|---|---|
 | Default | **On** (after setup) | **Off** (opt-in) |
 | Transport | WebSocket to `wss://api.meshradar.io` | MQTT/TCP to broker (default `mqtt.meshtastic.org:1883`) |
-| Auth | API key from your Meshradar account | Broker username/password (community defaults provided) |
+| Auth | API key from your Meshradar account | Separate broker credentials, community defaults on primary only |
 | Dual protocol | Yes (Meshtastic + MeshCore) | Yes (Meshtastic protobuf, MeshCore JSON) |
 | Packets sent | All decoded packets | Only packets on channels in `publish_channels` allowlist |
 | Encrypted packets | Sent (with metadata, no plaintext) | **Never sent** |
@@ -86,21 +79,55 @@ storage all keep working.
 
 ## Community MQTT Gateway
 
-Off by default. Set `mqtt.enabled: true` to opt in. Once enabled,
-publishes captured packets to the configured broker so they appear in the
-Meshtastic community ecosystem.
+### Two independent connections
 
-### Two-Gate Privacy Model
+Under **Configuration → MQTT**, configure and save each connection separately.
+The existing `mqtt` block remains the primary connection. A new
+`mqtt_secondary` block starts disabled, with no broker, credentials, channels
+or selected outputs. It defaults to hiding location. Existing installations
+keep their primary settings.
 
-MQTT publishing is protected by two independent gates that **both** must
-pass for any packet to leave the device:
+For example, to keep your existing community feed and add Home Assistant on
+a private broker, add this block to `local.yaml` alongside `mqtt`. Replace
+the hostname and configure any credentials required by your broker.
 
-**Gate 1: Global kill switch.** `mqtt.enabled: true` must be explicitly set.
+```yaml
+mqtt_secondary:
+  enabled: true
+  broker: "broker.home.arpa"
+  port: 8883
+  tls_enabled: true
+  publish_channels: ["LongFast", "MeshCore"]
+  publish_packets: false
+  homeassistant_discovery: true
+  location_precision: "none"
+```
 
-**Gate 2: Channel allowlist.** Only packets on channels listed in
-`mqtt.publish_channels` are published. The default list contains
-`LongFast` and `MeshCore`. Custom Meshtastic channels must be explicitly
-listed before their broadcasts can be published.
+With these settings the private broker gets Home Assistant discovery and
+eligible sensor updates without a packet feed or chat messages. Choose
+`approximate` or `exact` on that connection if you want GPS trackers.
+Enable `publish_packets` to send the regular packet feed. The optional
+`publish_json` mirror applies only to Meshtastic packets in that feed.
+Only the primary connection can send native MapReports.
+
+Each client reconnects independently. Meshpoint never subscribes to either
+broker or redirects messages to the other during an outage. Keep Home
+Assistant discovery on one connection per broker because its retained topics
+are shared across topic roots. Meshpoint checks matching hostnames and ports.
+If two addresses point to the same broker, choose one for discovery.
+
+Changing a connection in the dashboard pauses its publisher after a successful
+save. The other connection keeps running. Restart Meshpoint to apply the new
+settings. When changing the host, port or TLS setting, re-enter or explicitly
+clear any saved password. Review the channel list and location precision
+before saving. Retained data on a previous broker needs separate cleanup.
+
+### Privacy on each connection
+
+Both the connection and its selected output must be enabled. Each connection
+checks its own `publish_channels` list before sending packet or Home Assistant
+data. The primary defaults to `LongFast` and `MeshCore`. The secondary starts
+with an empty list. Add custom channels only to the intended destination.
 
 Encrypted packets (those the Meshpoint could not decrypt) are **always**
 blocked from MQTT regardless of channel configuration.
@@ -145,15 +172,16 @@ Meshtastic server (`mqtt.meshtastic.org:1883`, `meshdev` / `large4cats`).
 Your Meshpoint appears on community maps with a unique gateway ID generated
 from your node identity.
 
-**Transport TLS (mqtts):** not implemented yet. The publisher uses plain TCP;
-setting port 8883 does not enable encryption. Configuration â†’ MQTT (v0.7.4+)
-covers application settings (credentials, allowlist, JSON mirror, HA) but not
-TLS. Broker TLS is planned for the same release as Meshtastic PKI; see
-`docs/CONFIGURATION.md` (Transport TLS) and `docs/CHANGELOG.md` (Unreleased).
+Select **Use TLS (mqtts)** on each broker that requires it. A port number
+alone does not enable TLS. For a private certificate authority set
+`tls_ca_cert` to its CA file path in that broker's YAML block.
 
 ### Verifying it is publishing
 
-After enabling and restarting:
+After restarting, open **Configuration → MQTT**. Each connection shows its
+own status, publish count and connection drops. A publish count means the
+local MQTT client accepted a packet or Home Assistant state. Check receipt
+at your broker or subscriber separately. To inspect the service log, run
 
 ```bash
 sudo journalctl -u meshpoint --since "5 min ago" | grep -i mqtt
@@ -184,7 +212,6 @@ mqtt:
 ```
 
 **Never add private channel names when publishing to a public broker.**
-That is the entire point of Gate 2.
 
 ### Topic format
 
@@ -283,21 +310,16 @@ be between 12 and 15 bits; 12 shares the least precise position.
 
 ### Home Assistant
 
-Enable Home Assistant discovery to announce battery, temperature and GPS
-entities as eligible packets arrive. The Meshtastic JSON mirror is optional.
-
-```yaml
-mqtt:
-  enabled: true
-  publish_json: true
-  homeassistant_discovery: true
-```
+Enable Home Assistant discovery on your local connection to announce battery,
+temperature and GPS entities as eligible packets arrive. The
+[two-broker example](#two-independent-connections) shows how to send only
+Home Assistant data to that broker. The Meshtastic JSON mirror is optional.
 
 Sensors appear as `sensor.meshpoint_<node_id>_battery`,
 `sensor.meshpoint_<node_id>_temperature`,
 `device_tracker.meshpoint_<node_id>`.
 
-For MeshCore, include `MeshCore` in `mqtt.publish_channels`. A GPS tracker
+For MeshCore, include `MeshCore` in that connection's `publish_channels`. A GPS tracker
 updates when a companion advert matches one recent radio log with a complete
 position for the same public key. Contact imports, key-only adverts and
 ambiguous matches leave the tracker alone. The MQTT publish count includes
@@ -319,12 +341,11 @@ clears that node's retained position. This does not erase history.
 | Meshradar cloud only (default) | `upstream.enabled: true`, `mqtt.enabled: false` |
 | Community MQTT only (no cloud) | `upstream.enabled: false`, `mqtt.enabled: true` |
 | Both: cloud + community presence | `upstream.enabled: true`, `mqtt.enabled: true` |
-| Fully offline / private | `upstream.enabled: false`, `mqtt.enabled: false` |
+| Fully offline / private | `upstream.enabled: false`, `mqtt.enabled: false`, `mqtt_secondary.enabled: false` |
 | Cloud + private HA dashboard on your LAN | `upstream.enabled: true`, `mqtt.enabled: true`, `mqtt.broker: <your-local-broker>`, your private channels in `publish_channels` |
 
-Most operators run **both** Meshradar and the public Meshtastic MQTT
-broker. The two ecosystems serve different audiences and the data flows
-do not overlap meaningfully.
+These examples assume the secondary connection is disabled unless you
+configure it separately.
 
 ---
 

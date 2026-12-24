@@ -1602,6 +1602,7 @@ def _init_routes(
     mqtt_config_routes.init_routes(
         config=config,
         mqtt_publisher=coord.mqtt_publisher,
+        mqtt_secondary_publisher=coord.mqtt_secondary_publisher,
     )
     upstream_config_routes.init_routes(config=config)
     device_config_routes.init_routes(config=config, identity=identity)

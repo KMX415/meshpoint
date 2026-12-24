@@ -1,15 +1,19 @@
 /**
  * Configuration → MQTT card.
  *
- * Full ``mqtt:`` block editor per docs/MQTT-AND-MESHRADAR.md: broker
- * credentials, two-gate allowlist, JSON mirror, location precision, HA.
+ * One instance per broker. Share only the saved configuration for
+ * Home Assistant endpoint checks, never the other form's draft.
  */
 
 class MqttConfigCard {
-    constructor(api) {
+    constructor(api, { secondary = false } = {}) {
         this._api = api;
+        this._secondary = secondary;
+        this._key = secondary ? 'mqtt_secondary' : 'mqtt';
+        this._label = secondary ? 'Secondary' : 'Primary';
+        this._url = secondary ? '/api/config/mqtt/secondary' : '/api/config/mqtt';
         this._root = null;
-        this._passwordDirty = false;
+        this._runtimeRequest = 0;
         this._unsubDisplayUnits = null;
         this._runtimeInterval = null;
     }
@@ -19,21 +23,16 @@ class MqttConfigCard {
         this._root.innerHTML = `
             <article class="cfg-card">
                 <header class="cfg-card__head">
-                    <h3 class="cfg-card__title">MQTT</h3>
-                    <p class="cfg-card__hint">
-                        Community MQTT gateway (meshmap.net, Home Assistant, etc.).
-                        Gate 1: enable below. Gate 2: only channels in the allowlist
-                        are published. Undecrypted packets never leave the device.
-                    </p>
+                    <h3 class="cfg-card__title">${this._label} broker</h3>
                 </header>
                 <div class="mqtt-runtime mqtt-runtime--disabled" data-mqtt-runtime hidden>
                     <span class="mqtt-runtime__label">BROKER</span>
                     <span class="mqtt-runtime__state" data-mqtt-runtime-text>Loading…</span>
                 </div>
-                <form class="cfg-form" data-mqtt-form>
+                <form class="cfg-form" data-mqtt-form aria-label="${this._label} MQTT">
                     <label class="cfg-field cfg-field--toggle">
                         <input type="checkbox" data-mqtt-enabled>
-                        <span class="cfg-field__label">MQTT enabled</span>
+                        <span class="cfg-field__label">Enable ${this._label.toLowerCase()} connection</span>
                     </label>
                     <fieldset class="cfg-fieldset">
                         <legend class="cfg-fieldset__legend">Broker</legend>
@@ -41,14 +40,18 @@ class MqttConfigCard {
                             <label class="cfg-field">
                                 <span class="cfg-field__label">Host</span>
                                 <input class="cfg-field__input" type="text"
-                                       placeholder="mqtt.meshtastic.org" data-mqtt-host>
+                                       placeholder="Broker hostname or IP" data-mqtt-host>
                             </label>
                             <label class="cfg-field cfg-field--narrow">
                                 <span class="cfg-field__label">Port</span>
                                 <input class="cfg-field__input" type="number"
-                                       min="1" max="65535" data-mqtt-port>
+                                       min="1" max="65535" required data-mqtt-port>
                             </label>
                         </div>
+                        <label class="cfg-field cfg-field--toggle">
+                            <input type="checkbox" data-mqtt-tls>
+                            <span class="cfg-field__label">Use TLS (mqtts)</span>
+                        </label>
                         <label class="cfg-field">
                             <span class="cfg-field__label">Username</span>
                             <input class="cfg-field__input" type="text" data-mqtt-user
@@ -57,9 +60,35 @@ class MqttConfigCard {
                         <label class="cfg-field">
                             <span class="cfg-field__label">Password</span>
                             <input class="cfg-field__input" type="password" data-mqtt-pass
-                                   placeholder="Leave blank to keep current"
                                    autocomplete="new-password">
                         </label>
+                        <label class="cfg-field cfg-field--toggle" data-mqtt-clear-row hidden>
+                            <input type="checkbox" data-mqtt-clear-password>
+                            <span class="cfg-field__label">Clear saved password</span>
+                        </label>
+                        <p class="cfg-note" data-mqtt-password-warning hidden>
+                            The host, port or TLS setting changed. Enter the password for this
+                            connection or select “Clear saved password” to connect without one.
+                        </p>
+                    </fieldset>
+                    <fieldset class="cfg-fieldset">
+                        <legend class="cfg-fieldset__legend">Outputs</legend>
+                        <label class="cfg-field cfg-field--toggle">
+                            <input type="checkbox" data-mqtt-packets>
+                            <span class="cfg-field__label">Publish Meshtastic and MeshCore packets</span>
+                        </label>
+                        <label class="cfg-field cfg-field--toggle">
+                            <input type="checkbox" data-mqtt-json>
+                            <span class="cfg-field__label">Also publish a Meshtastic JSON mirror</span>
+                        </label>
+                        <label class="cfg-field cfg-field--toggle">
+                            <input type="checkbox" data-mqtt-ha>
+                            <span class="cfg-field__label">Home Assistant discovery and state</span>
+                        </label>
+                        <p class="cfg-field__hint">
+                            Home Assistant works without packet publishing. Its topics are shared,
+                            so enable it on only one connection per broker.
+                        </p>
                     </fieldset>
                     <fieldset class="cfg-fieldset">
                         <legend class="cfg-fieldset__legend">Topics</legend>
@@ -83,15 +112,15 @@ class MqttConfigCard {
                         </label>
                     </fieldset>
                     <fieldset class="cfg-fieldset">
-                        <legend class="cfg-fieldset__legend">Privacy (gate 2)</legend>
+                        <legend class="cfg-fieldset__legend">Packet and Home Assistant privacy</legend>
                         <label class="cfg-field">
                             <span class="cfg-field__label">Publish channels</span>
                             <textarea class="cfg-field__input cfg-field__textarea"
                                       rows="4" data-mqtt-channels
                                       placeholder="One channel name per line"></textarea>
-                            <span class="cfg-field__hint">List each public channel you want
-                                to publish (for example, LongTurbo). Add private names only on
-                                your own broker.</span>
+                            <span class="cfg-field__hint">Only decoded broadcasts on listed channels
+                                are eligible. Enter a Meshtastic channel name or <code>MeshCore</code>
+                                per line. Use private channels only on a trusted broker.</span>
                         </label>
                         <label class="cfg-field">
                             <span class="cfg-field__label">Location on MQTT</span>
@@ -102,22 +131,7 @@ class MqttConfigCard {
                             </select>
                         </label>
                     </fieldset>
-                    <fieldset class="cfg-fieldset">
-                        <legend class="cfg-fieldset__legend">Formats</legend>
-                        <label class="cfg-field cfg-field--toggle">
-                            <input type="checkbox" data-mqtt-json>
-                            <span class="cfg-field__label">Also publish JSON mirror
-                                (<code>…/2/json/…</code>)</span>
-                        </label>
-                        <label class="cfg-field cfg-field--toggle">
-                            <input type="checkbox" data-mqtt-ha>
-                            <span class="cfg-field__label">Home Assistant auto-discovery</span>
-                        </label>
-                        <label class="cfg-field cfg-field--toggle">
-                            <input type="checkbox" data-mqtt-tls>
-                            <span class="cfg-field__label">Use TLS (mqtts)</span>
-                        </label>
-                    </fieldset>
+                    ${this._secondary ? '' : `
                     <fieldset class="cfg-fieldset">
                         <legend class="cfg-fieldset__legend">Official map</legend>
                         <label class="cfg-field cfg-field--toggle">
@@ -127,9 +141,8 @@ class MqttConfigCard {
                             </span>
                         </label>
                         <p class="cfg-field__hint">
-                            Opt-in: publishes the node name and approximate location
-                            as a public, unencrypted MQTT MapReport. No LoRa airtime
-                            is used.
+                            This sends the node name and approximate location in a public,
+                            unencrypted MQTT MapReport, independently of the packet settings above.
                         </p>
                         <div class="cfg-row">
                             <label class="cfg-field">
@@ -149,16 +162,16 @@ class MqttConfigCard {
                                 </select>
                             </label>
                         </div>
-                    </fieldset>
+                    </fieldset>`}
                     <div class="cfg-preview" data-mqtt-previews>
-                        <span class="cfg-preview__label">Topic preview for channels above</span>
+                        <span class="cfg-preview__label">Packet topic preview</span>
                         <code class="cfg-preview__value" data-mqtt-preview-mt>--</code>
                         <code class="cfg-preview__value" data-mqtt-preview-mc>--</code>
                         <code class="cfg-preview__value" data-mqtt-preview-json style="display:none">--</code>
                     </div>
                     <div class="cfg-card__actions">
                         <button class="terminal-button terminal-button--primary" type="submit">
-                            Save MQTT
+                            Save ${this._label.toLowerCase()} connection
                         </button>
                     </div>
                     <p class="cfg-status" data-mqtt-status aria-live="polite"></p>
@@ -171,17 +184,22 @@ class MqttConfigCard {
         this._port = this._root.querySelector('[data-mqtt-port]');
         this._user = this._root.querySelector('[data-mqtt-user]');
         this._pass = this._root.querySelector('[data-mqtt-pass]');
+        this._clearRow = this._root.querySelector('[data-mqtt-clear-row]');
+        this._clearPassword = this._root.querySelector('[data-mqtt-clear-password]');
+        this._passwordWarning = this._root.querySelector('[data-mqtt-password-warning]');
         this._topicRoot = this._root.querySelector('[data-mqtt-topic-root]');
         this._region = this._root.querySelector('[data-mqtt-region]');
         this._gateway = this._root.querySelector('[data-mqtt-gateway]');
         this._channels = this._root.querySelector('[data-mqtt-channels]');
         this._locPrecision = this._root.querySelector('[data-mqtt-loc-precision]');
+        this._packets = this._root.querySelector('[data-mqtt-packets]');
         this._json = this._root.querySelector('[data-mqtt-json]');
         this._ha = this._root.querySelector('[data-mqtt-ha]');
         this._tls = this._root.querySelector('[data-mqtt-tls]');
         this._mapReport = this._root.querySelector('[data-mqtt-map-report]');
         this._mapInterval = this._root.querySelector('[data-mqtt-map-interval]');
         this._mapPrecision = this._root.querySelector('[data-mqtt-map-precision]');
+        this._previews = this._root.querySelector('[data-mqtt-previews]');
         this._previewMt = this._root.querySelector('[data-mqtt-preview-mt]');
         this._previewMc = this._root.querySelector('[data-mqtt-preview-mc]');
         this._previewJson = this._root.querySelector('[data-mqtt-preview-json]');
@@ -189,8 +207,14 @@ class MqttConfigCard {
         this._runtimeEl = this._root.querySelector('[data-mqtt-runtime]');
         this._runtimeText = this._root.querySelector('[data-mqtt-runtime-text]');
 
-        this._pass.addEventListener('input', () => { this._passwordDirty = true; });
-        this._json.addEventListener('change', () => this._renderPreviews());
+        for (const field of [this._host, this._port, this._tls]) {
+            field.addEventListener('input', () => this._resetPassword());
+        }
+        this._clearPassword.addEventListener('change', () => {
+            this._pass.value = '';
+            this._pass.disabled = this._clearPassword.checked;
+        });
+        this._enabled.addEventListener('change', () => this._syncMap());
         this._form.addEventListener('submit', (e) => this._onSubmit(e));
         ['input', 'change'].forEach((ev) => {
             this._form.addEventListener(ev, () => this._renderPreviews());
@@ -211,31 +235,26 @@ class MqttConfigCard {
     }
 
     render(config) {
-        const mqtt = (config && config.mqtt) || {};
+        this._config = config || {};
+        const mqtt = this._config[this._key] || {};
         if (this._enabled) this._enabled.checked = !!mqtt.enabled;
         if (this._host) this._host.value = mqtt.broker_host || '';
         if (this._port) this._port.value = mqtt.broker_port ?? 1883;
         if (this._user) this._user.value = mqtt.username || '';
-        if (this._pass) {
-            this._pass.value = '';
-            this._pass.placeholder = mqtt.password_set
-                ? 'Leave blank to keep current password'
-                : 'Broker password';
-        }
-        this._passwordDirty = false;
         if (this._topicRoot) this._topicRoot.value = mqtt.topic_root || 'msh';
         if (this._region) this._region.value = mqtt.region_segment ?? 'US';
         if (this._gateway) {
-            const gid = mqtt.gateway_id || '';
-            this._gateway.value = gid.startsWith('!') ? gid : gid;
+            this._gateway.value = mqtt.gateway_override ?? mqtt.gateway_id ?? '';
+            this._derivedGateway = mqtt.gateway_override === '' ? mqtt.gateway_id : '';
         }
         if (this._channels) {
-            const list = mqtt.publish_channels || ['LongFast', 'MeshCore'];
+            const list = mqtt.publish_channels ?? (this._secondary ? [] : ['LongFast', 'MeshCore']);
             this._channels.value = list.join('\n');
         }
         if (this._locPrecision) {
-            this._locPrecision.value = mqtt.location_precision || 'exact';
+            this._locPrecision.value = mqtt.location_precision || (this._secondary ? 'none' : 'exact');
         }
+        if (this._packets) this._packets.checked = mqtt.publish_packets ?? !this._secondary;
         if (this._json) this._json.checked = !!mqtt.publish_json;
         if (this._ha) this._ha.checked = !!mqtt.homeassistant_discovery;
         if (this._tls) this._tls.checked = !!mqtt.tls_enabled;
@@ -248,9 +267,44 @@ class MqttConfigCard {
         if (this._mapPrecision) {
             this._mapPrecision.value = mqtt.map_report_position_precision ?? 14;
         }
+        this._resetPassword();
+        this._syncMap();
         this._renderPreviews();
         this._refreshRuntime();
         this._startRuntimePolling();
+    }
+
+    _syncMap() {
+        if (!this._mapReport) return;
+        this._mapReport.disabled = !this._enabled.checked;
+        if (this._mapReport.disabled) this._mapReport.checked = false;
+    }
+
+    _matchesBroker(saved) {
+        const host = value => (value || '').trim().toLowerCase().replace(/\.+$/, '');
+        return host(this._host.value) === host(saved.broker_host)
+            && Number(this._port.value) === (saved.broker_port ?? 1883);
+    }
+
+    _needsNewPassword() {
+        const saved = this._config[this._key];
+        return saved?.password_set && (this._host.value.trim() !== saved.broker_host
+            || Number(this._port.value) !== saved.broker_port
+            || this._tls.checked !== !!saved.tls_enabled);
+    }
+
+    _resetPassword() {
+        if (!this._pass) return;
+        // A password typed for one endpoint must never follow a later switch.
+        const saved = this._config[this._key]?.password_set;
+        const changed = this._needsNewPassword();
+        this._pass.value = '';
+        this._pass.disabled = false;
+        this._pass.placeholder = saved && !changed
+            ? 'Leave blank to keep current password' : 'Broker password';
+        this._clearPassword.checked = false;
+        this._clearRow.hidden = !saved;
+        this._passwordWarning.hidden = !changed;
     }
 
     _startRuntimePolling() {
@@ -268,11 +322,12 @@ class MqttConfigCard {
 
     async _refreshRuntime() {
         if (!this._runtimeEl) return;
+        const request = ++this._runtimeRequest;
         try {
-            const res = await fetch('/api/config/mqtt/runtime');
+            const res = await fetch(this._url + '/runtime');
             if (!res.ok) return;
             const data = await res.json();
-            this._renderRuntime(data);
+            if (request === this._runtimeRequest) this._renderRuntime(data);
         } catch (_) {
             /* non-fatal */
         }
@@ -285,6 +340,14 @@ class MqttConfigCard {
             'mqtt-runtime--offline',
             'mqtt-runtime--disabled',
         );
+
+        if (data.restart_required) {
+            this._runtimeEl.classList.add('mqtt-runtime--disabled');
+            this._runtimeText.textContent = data.config_enabled
+                ? 'Paused until Meshpoint restarts'
+                : 'Disabled · restart pending';
+            return;
+        }
 
         if (!data.config_enabled) {
             this._runtimeEl.classList.add('mqtt-runtime--disabled');
@@ -301,7 +364,12 @@ class MqttConfigCard {
 
         const host = data.broker_host || 'broker';
         const port = data.broker_port ?? 1883;
-        const prefix = data.topic_prefix || 'msh';
+        const saved = this._config?.[this._key];
+        const outputs = [];
+        if (saved?.publish_packets ?? !this._secondary) outputs.push(data.topic_prefix || 'msh');
+        if (saved?.homeassistant_discovery) outputs.push('Home Assistant');
+        if (saved?.map_reporting_enabled) outputs.push('MapReport');
+        const prefix = outputs.length ? ' · ' + outputs.join(' + ') : '';
         const pub = data.publish_count ?? 0;
         const disc = data.disconnect_count ?? 0;
 
@@ -321,11 +389,14 @@ class MqttConfigCard {
             ? ` · last pub ${new Date(data.last_publish_at).toLocaleTimeString()}`
             : '';
         this._runtimeText.textContent =
-            `${host}:${port} · ${since} · ${prefix} · ${pub} published · ${disc} drops${lastPub}`;
+            `${host}:${port} · ${since}${prefix} · ${pub} published · ${disc} drops${lastPub}`;
     }
 
     _renderPreviews() {
-        const channels = this._parseChannels();
+        const packets = this._packets?.checked ?? !this._secondary;
+        const channels = packets ? this._parseChannels() : [];
+        if (this._json) this._json.disabled = !packets;
+        if (this._previews) this._previews.hidden = !channels.length;
         const meshtasticChannels = channels.filter(
             (name) => name.toLowerCase() !== 'meshcore',
         );
@@ -367,7 +438,7 @@ class MqttConfigCard {
         if (root && region && rootLower !== suffix && !rootLower.endsWith('/' + suffix)) {
             prefix = root + '/' + region;
         }
-        const gw = (this._gateway?.value || '').trim().replace(/^!/, '') || 'xxxxxxxx';
+        const gw = (this._gateway?.value.trim() || this._derivedGateway || '').replace(/^!/, '');
         const gateway = gw.length === 8 ? `!${gw}` : '!xxxxxxxx';
         return `${prefix}/2/${segment}/${channel}/${gateway}`;
     }
@@ -389,49 +460,75 @@ class MqttConfigCard {
 
     async _onSubmit(event) {
         event.preventDefault();
-        const channels = this._parseChannels();
-        if (!channels.length) {
-            this._setStatus('error', 'Add at least one publish channel.');
-            return;
-        }
+        if (this._form?.inert) return;
+        const clear = this._clearPassword?.checked;
+        const password = clear ? '' : this._pass?.value;
         const payload = {
             enabled: this._enabled.checked,
             broker_host: this._host.value.trim(),
             broker_port: Number(this._port.value),
             username: this._user.value.trim(),
-            password_unchanged: !this._passwordDirty,
+            password_unchanged: !clear && !password,
             topic_root: this._topicRoot.value.trim() || 'msh',
             region_segment: this._region.value.trim(),
             gateway_id: this._gateway.value.trim(),
-            publish_channels: channels,
+            publish_channels: this._parseChannels(),
+            publish_packets: this._packets?.checked ?? !this._secondary,
             publish_json: this._json.checked,
             location_precision: this._locPrecision.value,
             homeassistant_discovery: this._ha.checked,
-            map_reporting_enabled: this._mapReport
-                ? this._mapReport.checked
-                : false,
-            map_report_interval_seconds: Number(
-                this._mapInterval?.value || 3600
-            ),
-            map_report_position_precision: Number(
-                this._mapPrecision?.value || 14
-            ),
-            tls_enabled: this._tls ? this._tls.checked : false,
-            tls_ca_cert: '',
+            tls_enabled: this._tls?.checked ?? false,
         };
-        if (this._passwordDirty) {
-            payload.password = this._pass.value;
+        // Omit tls_ca_cert. The server preserves this slot's configured CA path.
+        if (!this._secondary) {
+            payload.map_reporting_enabled = payload.enabled && !!this._mapReport?.checked;
+            payload.map_report_interval_seconds = Number(this._mapInterval?.value || 3600);
+            payload.map_report_position_precision = Number(this._mapPrecision?.value || 14);
+        }
+        if (!payload.password_unchanged) payload.password = password;
+        if (payload.password_unchanged && this._needsNewPassword()) {
+            this._setStatus('error', 'Enter a password for this broker or select “Clear saved password”.');
+            this._pass.focus();
+            return;
+        }
+        if (payload.enabled) {
+            const streams = payload.publish_packets || payload.homeassistant_discovery;
+            const other = this._config[this._secondary ? 'mqtt' : 'mqtt_secondary'];
+            if (!payload.broker_host) {
+                return this._setStatus('error', 'Enter a broker hostname or IP address.');
+            }
+            if (!streams && !payload.map_reporting_enabled) {
+                return this._setStatus('error', 'Choose at least one output.');
+            }
+            if (streams && !payload.publish_channels.length) {
+                return this._setStatus('error', 'Add at least one publish channel.');
+            }
+            if (payload.homeassistant_discovery && other?.enabled
+                && other.homeassistant_discovery && this._matchesBroker(other)) {
+                return this._setStatus('error', 'The other connection already uses Home Assistant on this broker and port.');
+            }
         }
         this._setStatus('pending', 'Saving…');
-        const result = await this._api.put('/api/config/mqtt', payload);
-        if (result) {
-            this._setStatus('success', 'Saved.');
-            this._passwordDirty = false;
-            if (this._pass) this._pass.value = '';
-            this._api.signalRestart('MQTT settings updated.');
-            if (result.mqtt) this._renderPreviews();
+        if (this._form) this._form.inert = true;
+        let result;
+        try {
+            result = await this._api.put(this._url, payload);
+        } catch (_) {
+            return this._setStatus('error', 'Save failed.');
+        } finally {
+            if (this._form) this._form.inert = false;
+        }
+        if (!result?.[this._key]) {
+            return this._setStatus('error', this._api.lastError?.() || 'Save failed.');
+        }
+        this._config[this._key] = result[this._key];
+        this.render(this._config);
+        if (result.restart_required) {
+            this._renderRuntime({ restart_required: true, config_enabled: payload.enabled });
+            this._setStatus('success', 'Saved. Restart Meshpoint to apply changes.');
+            this._api.signalRestart(`${this._label} MQTT settings saved.`);
         } else {
-            this._setStatus('error', 'Save failed.');
+            this._setStatus('success', 'Saved. No restart needed.');
         }
     }
 

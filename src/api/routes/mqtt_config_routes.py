@@ -1,14 +1,16 @@
 """MQTT settings for the Configuration panel.
 
-Maps dashboard field names to the ``mqtt:`` block in ``local.yaml`` and
+Maps dashboard field names to the ``mqtt:`` and ``mqtt_secondary:`` blocks and
 :class:`~src.config.MqttConfig`. Covers the full surface documented in
 ``docs/MQTT-AND-MESHRADAR.md``.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
+from dataclasses import asdict, replace
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -18,7 +20,13 @@ from src.api.audit import AuditLogWriter
 from src.api.audit.dependencies import get_audit_writer
 from src.api.auth.dependencies import require_admin
 from src.api.auth.jwt_session import SessionClaims
-from src.config import AppConfig, MqttConfig, save_section_to_yaml
+from src.config import (
+    AppConfig,
+    MqttConfig,
+    mqtt_ha_conflict,
+    save_section_to_yaml,
+    valid_secondary_mqtt,
+)
 from src.relay.mqtt_formatter import _build_topic_prefix
 from src.relay.mqtt_publisher import MqttPublisher, _resolve_gateway_id
 
@@ -27,25 +35,29 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/config", tags=["config"])
 
 _config: AppConfig | None = None
-_mqtt_publisher: MqttPublisher | None = None
+Slot = Literal["mqtt", "mqtt_secondary"]
+_publishers: dict[Slot, MqttPublisher | None] = {}
+_pending_restart: set[Slot] = set()
 
 _GATEWAY_RE = re.compile(r"^!?[0-9a-fA-F]{8}$")
-_LOCATION_PRECISION = frozenset({"exact", "approximate", "none"})
 
 
 def init_routes(
     config: AppConfig,
     mqtt_publisher: MqttPublisher | None = None,
+    mqtt_secondary_publisher: MqttPublisher | None = None,
 ) -> None:
-    global _config, _mqtt_publisher
+    global _config
     _config = config
-    _mqtt_publisher = mqtt_publisher
+    _publishers.update(mqtt=mqtt_publisher, mqtt_secondary=mqtt_secondary_publisher)
+    _pending_restart.clear()
 
 
 def reset_routes() -> None:
-    global _config, _mqtt_publisher
+    global _config
     _config = None
-    _mqtt_publisher = None
+    _publishers.clear()
+    _pending_restart.clear()
 
 
 def build_mqtt_runtime_status(
@@ -55,6 +67,7 @@ def build_mqtt_runtime_status(
     """Live broker health for the Configuration MQTT card."""
     base = {
         "config_enabled": mqtt.enabled,
+        "restart_required": False,
         "publisher_active": publisher is not None,
         "connected": False,
         "publish_count": 0,
@@ -92,11 +105,13 @@ def build_mqtt_status(mqtt: MqttConfig, device_name: str) -> dict:
         "broker_host": mqtt.broker,
         "broker_port": mqtt.port,
         "username": mqtt.username,
-        "password_set": bool((mqtt.password or "").strip()),
+        "password_set": bool(mqtt.password),
         "topic_root": mqtt.topic_root,
         "region_segment": mqtt.region,
         "gateway_id": gateway,
+        "gateway_override": mqtt.gateway_id or "",
         "publish_channels": list(mqtt.publish_channels),
+        "publish_packets": mqtt.publish_packets,
         "publish_json": mqtt.publish_json,
         "location_precision": mqtt.location_precision,
         "homeassistant_discovery": mqtt.homeassistant_discovery,
@@ -107,15 +122,15 @@ def build_mqtt_status(mqtt: MqttConfig, device_name: str) -> dict:
         "tls_ca_cert": mqtt.tls_ca_cert or "",
         "topic_preview_meshtastic": (
             _topic_example(mqtt.topic_root, mqtt.region, "e", meshtastic_channel, gateway)
-            if meshtastic_channel else ""
+            if mqtt.publish_packets and meshtastic_channel else ""
         ),
         "topic_preview_meshcore": (
             _topic_example(mqtt.topic_root, mqtt.region, "c", "MeshCore", gateway)
-            if meshcore_allowed else ""
+            if mqtt.publish_packets and meshcore_allowed else ""
         ),
         "topic_preview_json": (
             _topic_example(mqtt.topic_root, mqtt.region, "json", meshtastic_channel, gateway)
-            if meshtastic_channel else ""
+            if mqtt.publish_packets and meshtastic_channel else ""
         ),
     }
 
@@ -137,7 +152,8 @@ class MqttUpdate(BaseModel):
     topic_root: str = "msh"
     region_segment: str = "US"
     gateway_id: str = ""
-    publish_channels: list[str] = Field(default_factory=lambda: ["LongFast"])
+    publish_channels: list[str] = Field(default_factory=list)
+    publish_packets: bool = False
     publish_json: bool = False
     location_precision: Literal["exact", "approximate", "none"] = "exact"
     homeassistant_discovery: bool = False
@@ -161,31 +177,32 @@ class MqttUpdate(BaseModel):
                 continue
             seen.add(key)
             out.append(name)
-        if not out:
-            raise ValueError("At least one publish channel is required")
         return out
 
-    @field_validator("location_precision")
-    @classmethod
-    def _check_precision(cls, value: str) -> str:
-        if value not in _LOCATION_PRECISION:
-            raise ValueError(
-                f"location_precision must be one of: {', '.join(sorted(_LOCATION_PRECISION))}"
-            )
-        return value
+
+def _runtime(slot: Slot) -> dict:
+    if _config is None:
+        raise HTTPException(503, "Config not loaded")
+    mqtt = getattr(_config, slot)
+    publisher = _publishers.get(slot)
+    payload = build_mqtt_runtime_status(mqtt, publisher)
+    if publisher is None:
+        payload["gateway_id"] = _resolve_gateway_id(
+            mqtt.gateway_id, _config.device.device_name or "meshpoint"
+        )
+    if slot in _pending_restart:
+        payload.update(restart_required=True, publisher_active=False, connected=False)
+    return payload
 
 
 @router.get("/mqtt/runtime")
 async def get_mqtt_runtime():
-    """Read-only MQTT broker connection health (any authenticated user)."""
-    if _config is None:
-        raise HTTPException(503, "Config not loaded")
-    device_name = _config.device.device_name or "meshpoint"
-    payload = build_mqtt_runtime_status(_config.mqtt, _mqtt_publisher)
-    payload["gateway_id"] = _resolve_gateway_id(
-        _config.mqtt.gateway_id, device_name
-    )
-    return payload
+    return _runtime("mqtt")
+
+
+@router.get("/mqtt/secondary/runtime")
+async def get_secondary_mqtt_runtime():
+    return _runtime("mqtt_secondary")
 
 
 @router.put("/mqtt")
@@ -194,110 +211,114 @@ async def update_mqtt(
     _claims: SessionClaims = Depends(require_admin),
     audit: AuditLogWriter = Depends(get_audit_writer),
 ):
-    """Persist MQTT broker, privacy, and topic settings. Requires service restart."""
+    return await _save_mqtt("mqtt", req, _claims, audit)
+
+
+@router.put("/mqtt/secondary")
+async def update_secondary_mqtt(
+    req: MqttUpdate,
+    _claims: SessionClaims = Depends(require_admin),
+    audit: AuditLogWriter = Depends(get_audit_writer),
+):
+    return await _save_mqtt("mqtt_secondary", req, _claims, audit)
+
+
+def _proposed_settings(slot: Slot, current: MqttConfig, req: MqttUpdate) -> MqttConfig:
+    # An omitted value retains this slot's setting. In particular, never apply
+    # the primary broker defaults to an incomplete secondary request.
+    fields = req.model_dump(exclude_unset=True, exclude={"password", "password_unchanged"})
+    for name, key in (("broker_host", "broker"), ("broker_port", "port"), ("region_segment", "region")):
+        if name in fields:
+            fields[key] = fields.pop(name)
+    for name in ("broker", "username", "region", "tls_ca_cert", "gateway_id"):
+        if name in fields:
+            fields[name] = fields[name].strip()
+    if "topic_root" in fields:
+        fields["topic_root"] = fields["topic_root"].strip().strip("/") or "msh"
+    if fields.get("gateway_id") == "":
+        fields["gateway_id"] = None
+    mqtt = replace(current, **fields)
+    if mqtt.gateway_id and not _GATEWAY_RE.fullmatch(mqtt.gateway_id):
+        raise HTTPException(400, "Gateway ID must be 8 hex digits, optionally prefixed with !")
+    if slot == "mqtt_secondary" and mqtt.map_reporting_enabled:
+        raise HTTPException(422, "Map reporting is available only on the primary broker")
+    if mqtt.map_reporting_enabled and not mqtt.enabled:
+        raise HTTPException(422, "map_reporting_enabled requires mqtt.enabled=true")
+    if (mqtt.enabled and not mqtt.broker) or re.search(r"[\s/@?#\x00]", mqtt.broker):
+        raise HTTPException(422, "Enter a broker hostname or IP address")
+    if mqtt.enabled:
+        if not (mqtt.publish_packets or mqtt.homeassistant_discovery or mqtt.map_reporting_enabled):
+            raise HTTPException(422, "Choose at least one publishing option")
+        if (mqtt.publish_packets or mqtt.homeassistant_discovery) and not mqtt.publish_channels:
+            raise HTTPException(422, "Choose at least one publish channel")
+
+    changed_endpoint = (
+        mqtt.broker != current.broker or mqtt.port != current.port
+        or mqtt.tls_enabled != current.tls_enabled
+    )
+    if not req.password_unchanged and req.password is not None:
+        mqtt.password = req.password
+    elif changed_endpoint and current.password:
+        raise HTTPException(422, "Enter or explicitly clear the password for the new broker")
+    if slot == "mqtt_secondary" and not valid_secondary_mqtt(mqtt):
+        raise HTTPException(422, "Invalid secondary broker or publishing settings")
+    return mqtt
+
+
+async def _save_mqtt(
+    slot: Slot, req: MqttUpdate, claims: SessionClaims, audit: AuditLogWriter,
+) -> dict:
     if _config is None:
         raise HTTPException(503, "Config not loaded")
 
-    gateway_override = req.gateway_id.strip()
-    if gateway_override and not _GATEWAY_RE.match(gateway_override):
-        raise HTTPException(
-            400,
-            "Gateway ID must be 8 hex digits, optionally prefixed with !",
-        )
-
-    broker = req.broker_host.strip() or _config.mqtt.broker
-    topic_root = (req.topic_root.strip() or "msh").strip("/")
-    # An explicit blank selects the root alone. Older clients may omit this field.
-    region = req.region_segment.strip() if "region_segment" in req.model_fields_set else _config.mqtt.region
-    username = req.username.strip() or _config.mqtt.username
-
-    if req.map_reporting_enabled and not req.enabled:
-        raise HTTPException(
-            422,
-            detail=(
-                "map_reporting_enabled requires mqtt.enabled=true; "
-                "MapReports are published through the MQTT client"
-            ),
-        )
-
-    updates: dict = {
-        "enabled": req.enabled,
-        "broker": broker,
-        "port": req.broker_port,
-        "username": username,
-        "topic_root": topic_root,
-        "region": region,
-        "publish_channels": req.publish_channels,
-        "publish_json": req.publish_json,
-        "location_precision": req.location_precision,
-        "homeassistant_discovery": req.homeassistant_discovery,
-        "map_reporting_enabled": req.map_reporting_enabled,
-        "map_report_interval_seconds": req.map_report_interval_seconds,
-        "map_report_position_precision": req.map_report_position_precision,
-        "gateway_id": gateway_override or None,
-        "tls_enabled": req.tls_enabled,
-        "tls_ca_cert": req.tls_ca_cert.strip(),
-    }
-
-    if not req.password_unchanged and req.password is not None:
-        updates["password"] = req.password
+    current = getattr(_config, slot)
+    mqtt = _proposed_settings(slot, current, req)
+    other = _config.mqtt_secondary if slot == "mqtt" else _config.mqtt
+    if mqtt_ha_conflict(mqtt, other):
+        raise HTTPException(422, "Use only one Home Assistant publisher per broker and port")
 
     with audit.timed_action(
-        user=_claims.subject,
+        user=claims.subject,
         action="config.mqtt_update",
         params={
-            "enabled": req.enabled,
-            "broker": broker,
-            "port": req.broker_port,
-            "topic_root": topic_root,
-            "region": region,
-            "channel_count": len(req.publish_channels),
+            "slot": slot,
+            "enabled": mqtt.enabled,
+            "broker": mqtt.broker,
+            "port": mqtt.port,
+            "topic_root": mqtt.topic_root,
+            "region": mqtt.region,
+            "channel_count": len(mqtt.publish_channels),
         },
     ):
-        mqtt = _config.mqtt
-        mqtt.enabled = updates["enabled"]
-        mqtt.broker = updates["broker"]
-        mqtt.port = updates["port"]
-        mqtt.username = updates["username"]
-        mqtt.topic_root = updates["topic_root"]
-        mqtt.region = updates["region"]
-        mqtt.publish_channels = list(updates["publish_channels"])
-        mqtt.publish_json = updates["publish_json"]
-        mqtt.location_precision = updates["location_precision"]
-        mqtt.homeassistant_discovery = updates["homeassistant_discovery"]
-        mqtt.map_reporting_enabled = updates["map_reporting_enabled"]
-        mqtt.map_report_interval_seconds = updates[
-            "map_report_interval_seconds"
-        ]
-        mqtt.map_report_position_precision = updates[
-            "map_report_position_precision"
-        ]
-        mqtt.gateway_id = updates["gateway_id"]
-        mqtt.tls_enabled = updates["tls_enabled"]
-        mqtt.tls_ca_cert = updates["tls_ca_cert"]
-        if "password" in updates:
-            mqtt.password = updates["password"]
-
+        values = asdict(mqtt)
         try:
-            save_section_to_yaml("mqtt", updates)
+            if slot == "mqtt_secondary":
+                # Fully replace a possibly malformed, previously rejected slot.
+                save_section_to_yaml(slot, values, replace_section=True)
+            else:
+                if req.password_unchanged or req.password is None:
+                    values.pop("password")
+                save_section_to_yaml(slot, values)
         except PermissionError as exc:
             raise HTTPException(403, str(exc)) from exc
 
-    device_name = _config.device.device_name or "meshpoint"
-    logger.info(
-        "MQTT config updated: enabled=%s broker=%s:%s channels=%s "
-        "json=%s ha=%s map=%s",
-        req.enabled,
-        broker,
-        req.broker_port,
-        len(req.publish_channels),
-        req.publish_json,
-        req.homeassistant_discovery,
-        req.map_reporting_enabled,
-    )
+        # A running client owns its original destination AND authorization
+        # policy. Never let a new policy be used with the old socket or topics.
+        publisher = _publishers.get(slot)
+        stop = publisher is not None and slot not in _pending_restart and mqtt != current
+        if stop:
+            publisher.pause_until_restart()
+        if mqtt != current:
+            _pending_restart.add(slot)
+            setattr(_config, slot, mqtt)
+        if stop:
+            try:
+                await asyncio.to_thread(publisher.disconnect)
+            except Exception:
+                logger.exception("Failed to disconnect paused %s publisher", slot)
 
     return {
         "saved": True,
-        "restart_required": True,
-        "mqtt": build_mqtt_status(mqtt, device_name),
+        "restart_required": slot in _pending_restart,
+        slot: build_mqtt_status(mqtt, _config.device.device_name or "meshpoint"),
     }

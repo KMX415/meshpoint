@@ -379,6 +379,9 @@ async def get_config(claims: SessionClaims = Depends(require_auth)):
         "mqtt": mqtt_config_routes.build_mqtt_status(
             _config.mqtt, _config.device.device_name or "meshpoint"
         ),
+        "mqtt_secondary": mqtt_config_routes.build_mqtt_status(
+            _config.mqtt_secondary, _config.device.device_name or "meshpoint"
+        ),
         "channels": channels,
         "meshcore": mc_status,
         "serial": [_serial_status_entry(src) for src in _serial_sources],

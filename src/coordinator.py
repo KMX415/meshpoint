@@ -7,7 +7,7 @@ from typing import Any, Callable, Optional
 
 from src.analytics.stats_reporter import StatsReporter
 from src.capture.capture_coordinator import CaptureCoordinator
-from src.config import AppConfig
+from src.config import AppConfig, MqttConfig
 from src.decode.crypto_service import CryptoService
 from src.decode.packet_router import PacketRouter
 from src.hal.location import LocationSource, build_location_source
@@ -94,6 +94,7 @@ class PipelineCoordinator:
         )
         self._transmitter: Optional[MeshtasticTransmitter] = None
         self._mqtt: Optional[MqttPublisher] = None
+        self._mqtt_secondary: Optional[MqttPublisher] = None
         self._stats_reporter = StatsReporter()
         self._location_source: LocationSource = build_location_source(
             config.location, config.device
@@ -160,6 +161,10 @@ class PipelineCoordinator:
     @property
     def mqtt_publisher(self) -> Optional[MqttPublisher]:
         return self._mqtt
+
+    @property
+    def mqtt_secondary_publisher(self) -> Optional[MqttPublisher]:
+        return self._mqtt_secondary
 
     def on_packet(self, callback: Callable[[Packet], None]) -> None:
         """Register a callback invoked for each decoded packet."""
@@ -230,8 +235,10 @@ class PipelineCoordinator:
         await self._location_source.stop()
         if self._transmitter:
             self._transmitter.disconnect()
-        if self._mqtt:
-            self._mqtt.disconnect()
+        await asyncio.gather(
+            self._stop_mqtt(self._mqtt),
+            self._stop_mqtt(self._mqtt_secondary),
+        )
         await self._db.disconnect()
         logger.info(
             f" {CYAN}--{RESET} {DIM}PIPELINE{RESET}  stopped"
@@ -613,39 +620,56 @@ class PipelineCoordinator:
         )
 
     def _setup_mqtt(self) -> None:
-        if not self._config.mqtt.enabled:
+        self._mqtt = self._start_mqtt(self._config.mqtt)
+        self._mqtt_secondary = self._start_mqtt(self._config.mqtt_secondary, secondary=True)
+
+    def _start_mqtt(
+        self, config: MqttConfig, *, secondary: bool = False
+    ) -> Optional[MqttPublisher]:
+        label = "MQTT secondary" if secondary else "MQTT"
+        if config.enabled is not True:
             logger.info(
-                f" {CYAN}--{RESET} {DIM}MQTT{RESET}     disabled"
+                f" {CYAN}--{RESET} {DIM}{label}{RESET}     disabled"
             )
+            return None
+        try:
+            publisher = MqttPublisher(
+                config,
+                self._config.device.device_name,
+                channel_keys={
+                    name: value for name, value in self._config.meshtastic.channel_keys.items()
+                    if self._crypto.get_channel_key(name) is not None
+                } or None,
+                own_node_id=self._config.transmit.node_id,
+                secondary=secondary,
+            )
+            if publisher.connect():
+                logger.info(
+                    f" {CYAN}--{RESET} {GREEN}{label}{RESET}     "
+                    f"publisher loop started for {publisher.gateway_id}"
+                )
+                return publisher
+            logger.warning("%s publisher failed to start", label)
+        except Exception:
+            logger.exception("%s setup failed", label)
+        return None
+
+    @staticmethod
+    async def _stop_mqtt(publisher: Optional[MqttPublisher]) -> None:
+        if publisher is None:
             return
         try:
-            device_name = self._config.device.device_name
-            self._mqtt = MqttPublisher(
-                self._config.mqtt,
-                device_name,
-                channel_keys={name: value for name, value in self._config.meshtastic.channel_keys.items()
-                              if self._crypto.get_channel_key(name) is not None} or None,
-                own_node_id=self._config.transmit.node_id,
-            )
-            if self._mqtt.connect():
-                logger.info(
-                    f" {CYAN}--{RESET} {GREEN}MQTT{RESET}     "
-                    f"publisher loop started for {self._mqtt.gateway_id}"
-                )
-            else:
-                logger.warning("MQTT publisher failed to start, continuing without MQTT")
-                self._mqtt = None
+            await asyncio.to_thread(publisher.disconnect)
         except Exception:
-            logger.exception("MQTT setup failed, continuing without MQTT")
-            self._mqtt = None
+            logger.exception("MQTT disconnect failed")
 
     def _publish_mqtt(self, packet: Packet) -> None:
-        if not self._mqtt:
-            return
-        try:
-            self._mqtt.publish(packet)
-        except Exception:
-            logger.exception("MQTT publish error for packet %s", packet.packet_id)
+        for publisher in (self._mqtt, self._mqtt_secondary):
+            if publisher:
+                try:
+                    publisher.publish(packet)
+                except Exception:
+                    logger.exception("MQTT publish error for packet %s", packet.packet_id)
 
     def _setup_channel_keys(self) -> None:
         for name, key in self._config.meshtastic.channel_keys.items():

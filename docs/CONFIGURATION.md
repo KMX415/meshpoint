@@ -786,17 +786,20 @@ Three options:
 
 ## MQTT Feed
 
-Publish captured packets to community MQTT brokers (meshmap.net, NHmesh.live, etc.) and Home Assistant. The Meshpoint acts as a dual-protocol MQTT gateway: both Meshtastic and MeshCore traffic can be published from a single device.
+**Configuration → MQTT** supports two independent outgoing connections.
+Keep existing settings under `mqtt`. Use `mqtt_secondary` for another broker,
+for example a [local Home Assistant feed](MQTT-AND-MESHRADAR.md#two-independent-connections).
+The secondary defaults to disabled, with blank credentials, no channels,
+no selected outputs and `location_precision: "none"`. It can run by itself.
+Native MapReports are available only on the primary connection.
 
-### Privacy: Two-Gate Safety Model
+### Privacy per broker
 
-MQTT publishing uses two independent safety gates to prevent accidental exposure of private data:
-
-**Gate 1: Global kill switch.** MQTT is off by default. You must explicitly set `mqtt.enabled: true` to activate publishing. Nothing is ever sent to any MQTT broker unless you opt in.
-
-**Gate 2: Channel allowlist.** Only broadcasts from channels listed in `publish_channels` are published. The default list contains `LongFast` and `MeshCore`. A custom Meshtastic channel must be explicitly allowlisted before its broadcasts can be published.
-
-Both gates must pass for any packet to leave the device via MQTT. Encrypted packets (those the Meshpoint could not decrypt) are always blocked regardless of channel configuration.
+Each broker requires its own `enabled: true` and selected outputs. Both
+packet publishing and Home Assistant check the connection's `publish_channels`.
+The primary defaults to `LongFast` and `MeshCore`. Other Meshtastic senders
+must opt in to MQTT even for a private broker. Unverified channels, packets
+from additional receive-only networks and undecrypted traffic are excluded.
 
 Direct messages are always excluded, including decrypted Meshtastic PKI messages,
 legacy channel-encrypted direct messages, and MeshCore contact messages. Adding
@@ -806,7 +809,7 @@ and dashboard access are unchanged by these MQTT restrictions.
 Blocks appear in a rate-limited INFO log without message text or node IDs;
 runtime MQTT status includes `blocked_destination_count` since service startup.
 
-`mqtt.location_precision` applies before all captured-packet outputs: Meshtastic
+Each broker applies its own `location_precision` before publishing Meshtastic
 protobuf, JSON, MeshCore JSON, and retained Home Assistant state. `approximate`
 rounds coordinates to two decimal places and removes altitude and other location
 detail; `none` removes location fields and suppresses position-only protobuf
@@ -836,7 +839,8 @@ mqtt:
     - "LongFast"
 ```
 
-This publishes standard Meshtastic and MeshCore traffic to the community broker. Your Meshpoint appears on community maps (meshmap.net, Liam Cottle, NHmesh) with a unique gateway ID that integrates natively with the Meshtastic ecosystem.
+This publishes eligible LongFast broadcasts to the community broker. Add
+`MeshCore` to this connection's allowlist to include MeshCore broadcasts.
 
 ### Configuration Options
 
@@ -851,7 +855,8 @@ mqtt:
   region: "US"                   # used in topic path
   publish_channels:              # Gate 2: only these channels are published
     - "LongFast"
-  publish_json: false            # also publish JSON on /json/ topic
+  publish_packets: true          # false for Home Assistant alone
+  publish_json: false            # also mirror Meshtastic packets as JSON
   location_precision: "exact"    # exact | approximate | none
   homeassistant_discovery: false # publish HA auto-discovery configs
   map_reporting_enabled: false   # opt in to the official Meshtastic map
@@ -859,21 +864,14 @@ mqtt:
   map_report_position_precision: 14  # 12..15; 12 is least precise
 ```
 
-### Transport TLS (not yet available)
+### Transport TLS
 
-Configuration → MQTT does **not** expose TLS/mqtts settings yet. The publisher
-uses plain TCP; port **8883** alone does not enable encryption.
-
-**Planned:** ship broker TLS (`tls_enabled`, optional CA file) in the same
-update as **Meshtastic PKI** (see `ROADMAP.md` in the private repo). Until
-then:
-
-- Public Meshtastic MQTT: `mqtt.meshtastic.org` on port **1883** (default).
-- Private TLS brokers: wait for that release, or terminate TLS on a local
-  reverse proxy in front of a plain MQTT listener.
-
-This is separate from **packet privacy**: undecrypted LoRa packets are never
-published to MQTT regardless of transport settings.
+Enable **Use TLS (mqtts)** or set `tls_enabled: true` for each TLS broker.
+Set the matching port explicitly. The port alone does not select TLS.
+If the broker uses a private CA, specify its certificate file with
+`tls_ca_cert` in that connection's YAML block. A dashboard save preserves
+the file path. A change of broker host, port or TLS setting requires you to
+enter the password again or explicitly clear it.
 
 ### Location Precision
 
@@ -910,13 +908,18 @@ precision is limited to 12 through 15 bits, matching Meshtastic firmware.
 
 ### Home Assistant Integration
 
-Enable JSON publishing and HA auto-discovery to automatically create sensors in Home Assistant for battery level, temperature, and GPS position of mesh nodes:
+Enable **Home Assistant discovery and state** on your local broker to create
+battery, temperature and GPS entities. For sensor updates without a packet
+feed, use the following example with your own broker address and credentials.
 
 ```yaml
-mqtt:
+mqtt_secondary:
   enabled: true
-  publish_json: true
+  broker: "broker.home.arpa"
+  publish_channels: ["LongFast", "MeshCore"]
+  publish_packets: false
   homeassistant_discovery: true
+  location_precision: "approximate"
 ```
 
 HA sensors appear as `sensor.meshpoint_<node_id>_battery`, `sensor.meshpoint_<node_id>_temperature`, and `device_tracker.meshpoint_<node_id>`.
@@ -1042,14 +1045,26 @@ mqtt:                  # MQTT publishing (off by default)
   password: "large4cats"
   topic_root: "msh"
   region: "US"
+  publish_packets: true
   publish_channels:
     - "LongFast"
+    - "MeshCore"
   publish_json: false
   location_precision: "exact"
   homeassistant_discovery: false
   map_reporting_enabled: false
   map_report_interval_seconds: 3600
   map_report_position_precision: 14
+
+mqtt_secondary:        # independent second broker
+  enabled: false
+  broker: ""
+  username: ""
+  password: ""
+  publish_channels: []
+  publish_packets: false
+  homeassistant_discovery: false
+  location_precision: "none"
 
 storage:               # local SQLite packet store
   database_path: "data/concentrator.db"

@@ -274,6 +274,29 @@ select.cfg-field__input option:checked {
     gap: 16px;
 }
 
+#cfg-mqtt-panel {
+    padding: 0;
+}
+
+.cfg-mqtt-connections {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 27rem), 1fr));
+    gap: 16px;
+    overflow-wrap: anywhere;
+}
+
+.cfg-mqtt-connections :is(.cfg-fieldset, .cfg-field, .cfg-field__input) {
+    min-width: 0;
+}
+
+.cfg-mqtt-connections .cfg-row {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
+}
+
+.cfg-mqtt-connections [hidden] {
+    display: none;
+}
+
 /* Inline field used as a fieldset for the freq-mode radio group. */
 .cfg-field--inline {
     flex-direction: row;
