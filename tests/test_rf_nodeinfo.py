@@ -42,6 +42,26 @@ def decode_send(svc):
     return frame, packet
 
 
+def read_user(svc, frame, channel=0):
+    """Inspect the full User on the wire, including optional protobuf presence."""
+    inner = mesh_pb2.Data.FromString(
+        svc._crypto.decrypt_meshtastic(
+            frame[16:],
+            int.from_bytes(frame[8:12], "little"),
+            svc.source_node_id,
+            key=svc._resolve_channel(channel)[1],
+        )
+    )
+    assert inner.portnum == 4
+    return inner, mesh_pb2.User.FromString(inner.payload)
+
+
+def assert_unmonitored(user, expected):
+    assert user.HasField("is_unmessagable") == (expected is not None)
+    if expected is not None:
+        assert user.is_unmessagable is expected
+
+
 def main_origin(svc):
     radio = svc._radio_config
     return ReceiveOrigin(
@@ -69,6 +89,46 @@ async def test_gateway_broadcast_default_and_explicit_override(svc):
     assert int(packet.decoded_payload["hw_model"]) == mesh_pb2.HardwareModel.PRIVATE_HW
 
 
+@pytest.mark.asyncio
+async def test_broadcast_reads_live_unmonitored_setting_and_preserves_identity(svc):
+    from src.transmit.nodeinfo_broadcaster import NodeInfoBroadcaster
+
+    broadcaster = NodeInfoBroadcaster(svc, "Test gateway", "TEST")
+    svc._crypto.set_keypair(private_key=bytes(32), public_key=bytes(range(32)))
+    expected = mesh_pb2.User(
+        id="!12345678",
+        long_name="Test gateway",
+        short_name="TEST",
+        hw_model=mesh_pb2.HardwareModel.PORTDUINO,
+        public_key=svc._crypto.public_key,
+    )
+    assert svc._config.nodeinfo.unmonitored is None
+    for value, send in (
+        (None, broadcaster.broadcast_now),
+        (True, broadcaster._broadcast_once),
+        (False, broadcaster.broadcast_now),
+    ):
+        svc._config.nodeinfo.unmonitored = value
+        assert (await send()).success
+        frame, _ = decode_send(svc)
+        inner, user = read_user(svc, frame)
+        assert_unmonitored(user, value)
+        if value is not None:
+            expected.is_unmessagable = value
+        assert inner.payload == expected.SerializeToString()
+
+
+@pytest.mark.asyncio
+async def test_native_unmonitored_setting_does_not_change_daemon_owner(svc):
+    svc._config.nodeinfo.unmonitored = True
+    svc._meshtasticd_tx = Mock(connected=True, send_nodeinfo=AsyncMock())
+    await svc.send_nodeinfo("Test gateway", "TEST")
+    svc._meshtasticd_tx.send_nodeinfo.assert_awaited_once_with(
+        "Test gateway", "TEST", hw_model=mesh_pb2.HardwareModel.PORTDUINO,
+    )
+    svc._send_native.assert_not_awaited()
+
+
 def response(svc, request_id, channel=0, **kwargs):
     packet = Packet(
         packet_id="00112233",
@@ -94,7 +154,9 @@ def response(svc, request_id, channel=0, **kwargs):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("channel", [0, 2])
-async def test_wire_request_and_correlated_response(svc, channel):
+@pytest.mark.parametrize("unmonitored", [None, True, False])
+async def test_wire_request_and_correlated_response(svc, channel, unmonitored):
+    svc._config.nodeinfo.unmonitored = unmonitored
     result = await svc.request_nodeinfo("!abcdef01", channel=channel, hop_limit=4)
     assert result.success and result.status == "pending"
     frame, packet = decode_send(svc)
@@ -103,17 +165,10 @@ async def test_wire_request_and_correlated_response(svc, channel):
     assert packet.decoded_payload["want_response"]
     assert packet.decoded_payload["id"] == "!12345678"
     assert not packet.decoded_payload.get("request_id")
-    inner = mesh_pb2.Data()
-    inner.ParseFromString(
-        svc._crypto.decrypt_meshtastic(
-            frame[16:],
-            int(result.packet_id, 16),
-            svc.source_node_id,
-            key=svc._resolve_channel(channel)[1],
-        )
-    )
-    user = mesh_pb2.User.FromString(inner.payload)
-    assert inner.portnum == 4 and inner.want_response and user.id == "!12345678"
+    assert packet.packet_id == result.packet_id
+    inner, user = read_user(svc, frame, channel)
+    assert inner.want_response and user.id == "!12345678"
+    assert_unmonitored(user, unmonitored)
     assert user.hw_model == mesh_pb2.HardwareModel.PORTDUINO
     if channel:
         assert not MeshtasticDecoder(CryptoService()).decode(frame).decrypted
@@ -245,11 +300,14 @@ async def test_fast_reply_before_send_returns(svc):
 
 
 @pytest.mark.asyncio
-async def test_private_reply_uses_matched_key_not_hash_lookup(svc):
+@pytest.mark.parametrize("channel", [0, 2])
+@pytest.mark.parametrize("unmonitored", [None, True, False])
+async def test_reply_uses_matched_key_not_hash_lookup(svc, channel, unmonitored):
+    svc._config.nodeinfo.unmonitored = unmonitored
     packet = response(
         svc,
         "00000001",
-        channel=2,
+        channel=channel,
         decoded_payload={"want_response": True, "long_name": "Dummy peer"},
         channel_hash=8,
     )
@@ -260,7 +318,10 @@ async def test_private_reply_uses_matched_key_not_hash_lookup(svc):
     assert reply.decoded_payload["want_response"] is False
     assert int(reply.decoded_payload["hw_model"]) == mesh_pb2.HardwareModel.PORTDUINO
     assert reply.channel_hash == 8
-    assert not MeshtasticDecoder(CryptoService()).decode(frame).decrypted
+    _, user = read_user(svc, frame, channel)
+    assert_unmonitored(user, unmonitored)
+    if channel:
+        assert not MeshtasticDecoder(CryptoService()).decode(frame).decrypted
     svc._send_native.reset_mock()
     await svc.reply_nodeinfo(packet)
     svc._send_native.assert_not_awaited()

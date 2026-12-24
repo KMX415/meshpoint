@@ -22,6 +22,24 @@ use the key that actually decrypted the request. PKI-only exchanges, companion
 backends, MQTT bridging and native-app TCP-server compatibility are not supported
 by this API. This is directed RF, not a promise of single-hop delivery.
 
+## Unmonitored messaging
+
+On a native Meshtastic concentrator, go to **Configuration → Radio → NodeInfo
+settings** and select **Mark this Meshpoint as unmonitored** if nobody regularly
+checks its messages. Some apps hide the option to start a direct message.
+Meshpoint still sends and receives messages, acknowledges packets and relays
+according to its existing settings. The node's role stays the same.
+
+The setting is off by default. Saving it alone leaves the broadcast timer
+unchanged, including during startup or while broadcasts are paused. Other nodes
+learn the status from the next NodeInfo broadcast, directed request or reply
+they receive. With transmit enabled, use **Send Now** to announce it sooner.
+
+The admin endpoint `PUT /api/config/nodeinfo` accepts a boolean `unmonitored`
+when `GET /api/config` reports `nodeinfo.unmonitored_supported`. Existing
+installations omit the optional Meshtastic `User.is_unmessagable` field until
+configured. Turning the setting off sends explicit `false` to clear the flag.
+
 ## Authenticated API
 
 Use the dashboard admin session cookie or an admin bearer token:
