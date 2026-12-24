@@ -8,7 +8,14 @@ from src.models.packet import Packet, Protocol
 _LOCATION_FIELDS = {
     "latitude", "longitude", "latitude_i", "longitude_i", "altitude",
     "altitude_hae", "altitude_geoidal_separation", "precision_bits",
-    "ground_speed", "ground_track",
+    "ground_speed", "ground_track", "adv_lat", "adv_lon",
+}
+
+# A companion event can contain a second position, opaque frames, and
+# contact metadata. Only carry known scalar advert fields onto MQTT.
+_ADVERT_FIELDS = {
+    "public_key", "adv_name", "adv_type", "timestamp", "path_len",
+    "rf_metadata_source", "rssi", "snr", "RSSI", "SNR",
 }
 
 
@@ -47,5 +54,19 @@ def prepare_packet(packet: Packet, precision: str) -> Packet:
             result.update(latitude=round(lat, 2), longitude=round(lon, 2))
         return result
 
-    return replace(packet, decoded_payload=filtered(deepcopy(packet.decoded_payload)),
+    payload = deepcopy(packet.decoded_payload)
+    if packet.protocol == Protocol.MESHCORE and payload and "advertisement" in payload:
+        advert = payload.pop("advertisement")
+        payload = filtered(payload)
+        if isinstance(advert, dict):
+            safe = {key: value for key, value in advert.items()
+                    if key in _ADVERT_FIELDS and isinstance(value, (str, int, float))}
+            # Preserve the SDK aliases only from the validated, filtered pair.
+            if ("adv_lat" in advert and "adv_lon" in advert
+                    and "latitude" in payload and "longitude" in payload):
+                safe.update(adv_lat=payload["latitude"], adv_lon=payload["longitude"])
+            payload["advertisement"] = safe
+    else:
+        payload = filtered(payload)
+    return replace(packet, decoded_payload=payload,
                    encrypted_payload=None, raw_app_payload=None, raw_radio_packet=None)

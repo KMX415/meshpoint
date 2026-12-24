@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import uuid
 from datetime import datetime, timezone
 from typing import Optional
@@ -50,6 +51,14 @@ def adapt_event(
 
     try:
         packet = builder(payload, signal)
+        if event_type == "advertisement" and envelope.get("advert_position") is True:
+            # Only the capture envelope can mark a matched position. A contact
+            # or malformed identity must never clear another node's HA topic.
+            packet.meshcore_advert_position = (
+                payload.get("rf_metadata_source") == "raw_advertisement"
+                and "adv_lat" in payload and "adv_lon" in payload
+                and re.fullmatch(r"[0-9a-f]{64}", str(payload.get("public_key"))) is not None
+            )
         receiver = envelope.get("receiver_settings")
         if isinstance(receiver, dict) and receiver.get("source") == "receiver_self_info_at_capture":
             packet.decoded_payload["meshcore_receiver"] = receiver

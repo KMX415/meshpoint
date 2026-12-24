@@ -13,6 +13,7 @@ from typing import Optional
 
 from src.models.packet import Packet, PacketType, Protocol
 from src.relay.channel_resolver import ChannelResolver
+from src.relay.mqtt_privacy import prepare_packet
 from src.hal.location.privacy import LocationPrivacy as LocationRounder
 
 logger = logging.getLogger(__name__)
@@ -205,14 +206,12 @@ class MeshCoreMqttFormatter:
         self._location_precision = location_precision
 
     def format(self, packet: Packet) -> Optional[MqttMessage]:
+        return self.format_prepared(prepare_packet(packet, self._location_precision))
+
+    def format_prepared(self, packet: Packet) -> MqttMessage:
+        """Format the same privacy-filtered copy used for Home Assistant."""
         channel_name = "MeshCore"
         topic = f"{self._topic_prefix}/2/c/{channel_name}/{self._gateway_id}"
-
-        lat, lon = LocationRounder.apply(
-            (packet.decoded_payload or {}).get("latitude"),
-            (packet.decoded_payload or {}).get("longitude"),
-            self._location_precision,
-        )
 
         payload = {
             "id": packet.packet_id,
@@ -227,14 +226,7 @@ class MeshCoreMqttFormatter:
         if packet.signal and packet.signal.snr is not None:
             payload["snr"] = packet.signal.snr
         if packet.decoded_payload:
-            payload_copy = dict(packet.decoded_payload)
-            if lat is not None:
-                payload_copy["latitude"] = lat
-                payload_copy["longitude"] = lon
-            elif "latitude" in payload_copy:
-                del payload_copy["latitude"]
-                payload_copy.pop("longitude", None)
-            payload["payload"] = payload_copy
+            payload["payload"] = packet.decoded_payload
 
         return MqttMessage(topic=topic, payload=json.dumps(payload).encode())
 

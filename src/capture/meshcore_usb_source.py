@@ -17,6 +17,7 @@ import asyncio
 import json
 import logging
 import os
+import struct
 import time
 from dataclasses import replace
 from typing import AsyncIterator, Optional
@@ -541,6 +542,7 @@ class MeshcoreUsbCaptureSource(CaptureSource):
             if now - entries[-1][0] < 2
         }
 
+        advert_position = False
         if etype == "rx_log_data":
             if signal.rssi > -119.0:
                 self._last_rf_signal = signal
@@ -561,6 +563,7 @@ class MeshcoreUsbCaptureSource(CaptureSource):
             if len(matches) == 1:
                 _, advert, signal, receiver = matches[0]
                 payload_dict = {**payload_dict, **advert}
+                advert_position = "adv_lat" in advert and "adv_lon" in advert
             # Without one unambiguous full-key match, keep the key-only event
             # and never infer its path from the last unrelated RF frame.
 
@@ -583,6 +586,8 @@ class MeshcoreUsbCaptureSource(CaptureSource):
             "event_type": etype,
             "payload": safe_payload,
         }
+        if advert_position:
+            envelope["advert_position"] = True
         return RawCapture(
             payload=json.dumps(envelope).encode("utf-8"),
             signal=signal,
@@ -700,9 +705,13 @@ def _raw_advertisement(payload):
         # may describe routing instructions and is not a received hop count.
         if route in (0, 1):
             result["path_len"] = count
-        for field in ("adv_name", "adv_lat", "adv_lon"):
-            if payload.get(field) is not None:
-                result[field] = payload[field]
+        if payload.get("adv_name") is not None:
+            result["adv_name"] = payload["adv_name"]
+        # The SDK can decode a short GPS field as zero. Require both signed
+        # millionths in this frame before treating it as a position report.
+        if body[100] & 0x10 and len(body) >= 109:
+            lat, lon = struct.unpack_from("<ii", body, 101)
+            result.update(adv_lat=lat / 1e6, adv_lon=lon / 1e6)
         return result
     except (TypeError, ValueError, IndexError):
         return None
