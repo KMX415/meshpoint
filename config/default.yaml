@@ -135,8 +135,10 @@ mqtt:
   # (the Meshtastic spec). Setting topic_root to "msh/US/FL" while
   # leaving region="US" doubles the region: msh/US/FL/US/2/e/...
   # `mqtt.region` is independent of `radio.region`: defaults to "US".
+  # Set region to "" on either broker to use just its topic root.
   topic_root: "msh"
   region: "US"
+  publish_packets: true  # Packet stream and optional JSON mirror
   publish_channels:
     - "LongFast"
     - "MeshCore"
@@ -148,6 +150,25 @@ mqtt:
   map_reporting_enabled: false
   map_report_interval_seconds: 3600
   map_report_position_precision: 14  # valid range: 12..15
+
+# Optional second broker. Supply its own host, channels and at least one
+# output before enabling it. Map reports are available on mqtt only.
+mqtt_secondary:
+  enabled: false
+  broker: ""
+  port: 1883
+  username: ""
+  password: ""
+  tls_enabled: false
+  tls_ca_cert: ""
+  gateway_id: null
+  topic_root: "msh"
+  region: "US"
+  publish_channels: []
+  publish_packets: false
+  publish_json: false
+  location_precision: "none"
+  homeassistant_discovery: false
 
 location:
   # Where live GPS fixes come from (skyplot + optional mesh POSITION).

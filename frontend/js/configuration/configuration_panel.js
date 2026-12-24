@@ -250,10 +250,25 @@ class ConfigurationPanel {
         } else if (section === 'mqtt' && window.MqttConfigCard) {
             const host = document.getElementById('cfg-mqtt-panel');
             if (host) {
-                host.innerHTML = '';
-                const card = new window.MqttConfigCard(api);
-                card.mount(host);
-                this._cards.set('mqtt', card);
+                host.innerHTML = `
+                    <header class="cfg-card__head">
+                        <h2>MQTT connections</h2>
+                        <p class="cfg-card__hint">
+                            Both connections can run at once. Saving changes pauses only that
+                            connection until you restart Meshpoint from Settings → System.
+                        </p>
+                    </header>
+                    <div class="cfg-mqtt-connections">
+                        <div data-cfg-mqtt-primary></div>
+                        <div data-cfg-mqtt-secondary></div>
+                    </div>
+                `;
+                const primary = new window.MqttConfigCard(api);
+                primary.mount(host.querySelector('[data-cfg-mqtt-primary]'));
+                this._cards.set('mqtt', primary);
+                const secondary = new window.MqttConfigCard(api, { secondary: true });
+                secondary.mount(host.querySelector('[data-cfg-mqtt-secondary]'));
+                this._cards.set('mqtt_secondary', secondary);
             }
         } else if (section === 'gps' && window.GpsConfigCard) {
             const host = document.getElementById('cfg-gps-panel');
