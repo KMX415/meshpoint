@@ -85,11 +85,12 @@ class MeshtasticPacketBuilder:
         channel_hash: int = 0x08,
         hop_limit: int = 3,
         hop_start: int = 3,
+        unmonitored: bool | None = None,
     ) -> bytes | None:
         """Build a broadcast NODEINFO_APP packet announcing this node."""
         node_id_str = f"!{source_id:08x}"
         user_payload = self._serialize_user(
-            node_id_str, long_name, short_name, hw_model, public_key
+            node_id_str, long_name, short_name, hw_model, public_key, unmonitored
         )
         inner = self._serialize_data(PORTNUM_NODEINFO, user_payload)
         ciphertext = self._crypto.encrypt_meshtastic(
@@ -115,11 +116,14 @@ class MeshtasticPacketBuilder:
         short_name: str, channel_key: bytes, channel_hash: int,
         hop_limit: int = 3, request_id: int = 0, public_key: bytes | None = None,
         hw_model: int = HW_MODEL_PRIVATE_HW,
+        unmonitored: bool | None = None,
     ) -> bytes | None:
         """Directed channel-encrypted User request or correlated reply."""
         if channel_key is None:
             return None
-        payload = self._serialize_user(f"!{source_id:08x}", long_name, short_name, hw_model, public_key)
+        payload = self._serialize_user(
+            f"!{source_id:08x}", long_name, short_name, hw_model, public_key, unmonitored
+        )
         inner = self._serialize_data(PORTNUM_NODEINFO, payload, request_id=request_id)
         if not request_id:
             inner += b"\x18\x01"  # Data.want_response, not header want_ack.
@@ -465,6 +469,7 @@ class MeshtasticPacketBuilder:
         short_name: str,
         hw_model: int,
         public_key: bytes | None = None,
+        unmonitored: bool | None = None,
     ) -> bytes:
         """Serialize a mesh_pb2.User protobuf manually."""
         result = bytearray()
@@ -483,6 +488,10 @@ class MeshtasticPacketBuilder:
             result.append(0x42)
             result.extend(_encode_varint(len(public_key)))
             result.extend(public_key)
+        # User.is_unmessagable (field 9) is optional. Explicit false clears
+        # a prior announcement while unset preserves the legacy wire format.
+        if isinstance(unmonitored, bool):
+            result.extend((0x48, int(unmonitored)))
         return bytes(result)
 
     @staticmethod

@@ -98,6 +98,7 @@ transmit:
   nodeinfo:
     interval_minutes: 180      # 5..1440 min, default 180 (3 hr); 0 = disabled
     startup_delay_seconds: 60  # delay before first broadcast on boot
+    # unmonitored: false       # Optional. True advertises unattended messaging on native Meshtastic.
   telemetry:
     interval_minutes: 30
     startup_delay_seconds: 120

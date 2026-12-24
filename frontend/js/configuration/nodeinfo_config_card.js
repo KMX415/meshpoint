@@ -1,8 +1,7 @@
 /**
- * Configuration → Radio — NodeInfo broadcast interval editor.
+ * Configuration → Radio — NodeInfo interval and messaging availability.
  *
- * Preset chips, numeric input (0 or 5-1440 min), and Save. Hot-reloads
- * the running broadcaster via ``PUT /api/config/nodeinfo``.
+ * Save only changed fields via ``PUT /api/config/nodeinfo``.
  */
 
 class NodeInfoConfigCard {
@@ -20,8 +19,7 @@ class NodeInfoConfigCard {
     constructor(api) {
         this._api = api;
         this._root = null;
-        this._saved = { interval_minutes: 0 };
-        this._draft = { interval_minutes: 0 };
+        this._saved = { interval_minutes: 0, unmonitored: false };
     }
 
     mount(root) {
@@ -29,26 +27,37 @@ class NodeInfoConfigCard {
         this._root.innerHTML = `
             <article class="cfg-card" id="cfg-nodeinfo-interval">
                 <header class="cfg-card__head">
-                    <h3 class="cfg-card__title">NodeInfo broadcast interval</h3>
+                    <h3 class="cfg-card__title">NodeInfo settings</h3>
                     <p class="cfg-card__hint">
-                        How often this Meshpoint advertises its identity on the mesh.
-                        0 pauses periodic broadcasts (DMs and Send Now still work).
-                        Saved intervals take effect immediately without a restart.
+                        Choose how often this Meshpoint advertises its identity.
+                        Interval changes take effect without a restart.
                     </p>
                 </header>
                 <form class="cfg-form" data-ni-form>
                     <div class="cfg-field">
-                        <span class="cfg-field__label">Preset</span>
+                        <span class="cfg-field__label">Broadcast interval</span>
                         <div class="cfg-chip-row" data-ni-chips></div>
                     </div>
                     <label class="cfg-field cfg-field--narrow">
                         <span class="cfg-field__label">Custom (minutes)</span>
                         <input class="cfg-field__input" type="number"
-                               min="0" max="1440" step="1" data-ni-input>
+                               min="0" max="1440" step="1" required data-ni-input>
                     </label>
                     <p class="cfg-card__hint">
-                        Use 0 to pause, or 5-1440 for an active cadence.
+                        Enter 5–1440 minutes, or 0 to pause periodic broadcasts.
                     </p>
+                    <div data-ni-availability hidden>
+                        <label class="cfg-field cfg-field--toggle">
+                            <input type="checkbox" data-ni-unmonitored disabled
+                                   aria-describedby="cfg-ni-unmonitored-help">
+                            <span class="cfg-field__label">Mark this Meshpoint as unmonitored</span>
+                        </label>
+                        <p class="cfg-card__hint" id="cfg-ni-unmonitored-help">
+                            Some Meshtastic apps may hide the direct message button.
+                            Meshpoint still accepts messages. The next NodeInfo packet shares
+                            this status. With transmit enabled, use Send Now to announce it sooner.
+                        </p>
+                    </div>
                     <div class="cfg-card__actions">
                         <button class="terminal-button terminal-button--primary"
                                 type="submit" data-ni-save>Save NodeInfo</button>
@@ -59,6 +68,8 @@ class NodeInfoConfigCard {
         `;
         this._chipsEl = this._root.querySelector('[data-ni-chips]');
         this._inputEl = this._root.querySelector('[data-ni-input]');
+        this._availability = this._root.querySelector('[data-ni-availability]');
+        this._unmonitored = this._root.querySelector('[data-ni-unmonitored]');
         this._saveBtn = this._root.querySelector('[data-ni-save]');
         this._statusEl = this._root.querySelector('[data-ni-status]');
         this._form = this._root.querySelector('[data-ni-form]');
@@ -69,9 +80,12 @@ class NodeInfoConfigCard {
     render(config) {
         const ni = (config && config.nodeinfo) || {};
         this._saved.interval_minutes = ni.interval_minutes || 0;
-        this._draft.interval_minutes = this._saved.interval_minutes;
-        this._inputEl.value = String(this._draft.interval_minutes);
-        this._setActiveChip(this._draft.interval_minutes);
+        this._inputEl.value = String(this._saved.interval_minutes);
+        this._setActiveChip(this._saved.interval_minutes);
+        this._availability.hidden = ni.unmonitored_supported !== true;
+        this._unmonitored.disabled = this._availability.hidden || !!window.meshpointReadOnly;
+        this._saved.unmonitored = !this._availability.hidden && ni.unmonitored === true;
+        this._unmonitored.checked = this._saved.unmonitored;
         this._renderPendingCue();
         this._setStatus('', '');
     }
@@ -87,7 +101,6 @@ class NodeInfoConfigCard {
                 e.preventDefault();
                 const minutes = parseInt(chip.dataset.minutes, 10);
                 this._inputEl.value = String(minutes);
-                this._draft.interval_minutes = minutes;
                 this._setActiveChip(minutes);
                 this._renderPendingCue();
             });
@@ -96,38 +109,38 @@ class NodeInfoConfigCard {
 
     _wire() {
         this._form.addEventListener('submit', (e) => this._onSubmit(e));
+        this._unmonitored.addEventListener('change', () => this._renderPendingCue());
         this._inputEl.addEventListener('input', () => {
-            const minutes = parseInt(this._inputEl.value, 10);
-            if (isNaN(minutes)) return;
-            this._setActiveChip(minutes);
-            if (minutes === 0 || (minutes >= 5 && minutes <= 1440)) {
-                this._draft.interval_minutes = minutes;
-            }
+            this._setActiveChip(this._inputEl.valueAsNumber);
             this._renderPendingCue();
         });
     }
 
     async _onSubmit(event) {
         event.preventDefault();
-        const minutes = this._draft.interval_minutes;
-        if (isNaN(minutes) || (minutes !== 0 && (minutes < 5 || minutes > 1440))) {
+        if (window.meshpointReadOnly) return;
+        const minutes = this._inputEl.valueAsNumber;
+        if (!Number.isInteger(minutes) || (minutes !== 0 && (minutes < 5 || minutes > 1440))) {
             this._setStatus('error', 'Interval must be 0 or 5-1440 minutes.');
             return;
         }
+        const changes = this._changes();
+        if (!Object.keys(changes).length) return;
         this._setStatus('pending', 'Saving…');
-        const result = await this._api.put('/api/config/nodeinfo', {
-            interval_minutes: minutes,
-        });
-        if (!result) {
+        try {
+            const result = await this._api.put('/api/config/nodeinfo', changes);
+            if (!result?.saved) throw new Error('NodeInfo save failed');
+        } catch {
             this._setStatus('error', 'Save failed.');
             return;
         }
-        this._setStatus('success', minutes === 0
-            ? 'Broadcasts paused.'
-            : 'Interval saved.');
-        this._api.toast(minutes === 0
-            ? 'NodeInfo broadcasts paused'
-            : 'NodeInfo interval saved');
+        Object.assign(this._saved, changes);
+        this._renderPendingCue();
+        const message = changes.interval_minutes === 0
+            ? 'NodeInfo settings saved. Broadcasts paused.'
+            : 'NodeInfo settings saved.';
+        this._setStatus('success', message);
+        this._api.toast(message);
         await this._api.refresh();
     }
 
@@ -138,13 +151,22 @@ class NodeInfoConfigCard {
         });
     }
 
-    _isPending() {
-        return this._draft.interval_minutes !== this._saved.interval_minutes;
+    _changes() {
+        // Reapplying the interval can wake the broadcast timer during startup.
+        const changes = {};
+        const minutes = this._inputEl.valueAsNumber;
+        if (minutes !== this._saved.interval_minutes) changes.interval_minutes = minutes;
+        if (!this._availability.hidden && this._unmonitored.checked !== this._saved.unmonitored) {
+            changes.unmonitored = this._unmonitored.checked;
+        }
+        return changes;
     }
 
     _renderPendingCue() {
         if (this._saveBtn) {
-            this._saveBtn.classList.toggle('cfg-btn--has-pending', this._isPending());
+            const pending = Object.keys(this._changes()).length > 0;
+            this._saveBtn.classList.toggle('cfg-btn--has-pending', pending);
+            this._saveBtn.disabled = !pending || !!window.meshpointReadOnly;
         }
     }
 

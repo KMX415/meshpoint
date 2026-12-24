@@ -250,6 +250,7 @@ class TxService:
             self._source_node_id, dest, packet_id, long_name=self._config.long_name,
             short_name=self._config.short_name, hw_model=HW_MODEL_PORTDUINO,
             public_key=self._crypto.public_key, channel_key=key, channel_hash=channel_hash,
+            unmonitored=self._config.nodeinfo.unmonitored,
             hop_limit=hops, request_id=request_id)
         if frame is None:
             return SendResult(False, packet_id=f"{packet_id:08x}", error="NodeInfo build failed")
@@ -336,6 +337,7 @@ class TxService:
                 channel_hash=channel_hash,
                 hop_limit=nodeinfo_hop_limit,
                 hop_start=nodeinfo_hop_limit,
+                unmonitored=self._config.nodeinfo.unmonitored,
             )
         except Exception as exc:
             logger.exception("NodeInfo build failed")

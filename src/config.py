@@ -349,6 +349,9 @@ class NodeInfoConfig:
 
     interval_minutes: int = 180
     startup_delay_seconds: int = 60
+    # Leave field 9 absent on existing installs. Explicit False clears a prior
+    # unmonitored indication in the next native Meshtastic NodeInfo.
+    unmonitored: bool | None = None
 
 
 @dataclass
@@ -519,6 +522,12 @@ def _merge_dataclass(instance, overrides: dict):
             continue
         if isinstance(instance, MqttConfig) and key == "publish_packets":
             instance.publish_packets = value is True
+            continue
+        if isinstance(instance, NodeInfoConfig) and key == "unmonitored":
+            if type(value) is bool:
+                instance.unmonitored = value
+            elif value is not None:
+                logger.warning("Ignoring invalid transmit.nodeinfo.unmonitored")
             continue
         if isinstance(instance, MeshcoreUsbConfig) and key == "serial_compatibility":
             if value not in ("automatic", "library_default"):

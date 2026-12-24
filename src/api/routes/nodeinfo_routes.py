@@ -5,9 +5,8 @@ Mounted under ``/api/config/nodeinfo*``. Three concerns:
 - :func:`build_nodeinfo_status` builds the live block consumed by
   :mod:`config_routes` ``GET /api/config`` so the radio tab countdown
   card has both persisted config and live broadcaster telemetry.
-- :func:`update_nodeinfo` writes the interval to ``local.yaml`` and
-  hot-reloads the running broadcaster so changes take effect
-  immediately without a service restart.
+- :func:`update_nodeinfo` saves the native messaging indication and
+  schedule, waking the broadcaster only for a changed interval.
 - :func:`send_nodeinfo_now` triggers the "Send Now" button on the
   radio tab.
 
@@ -22,11 +21,12 @@ import logging
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, StrictBool
 
 from src.api.auth.dependencies import require_admin
 from src.api.auth.jwt_session import SessionClaims
 from src.config import AppConfig, save_section_to_yaml
+from src.platform_guards import is_gateway_platform
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +43,18 @@ def init_routes(
     global _config, _nodeinfo_broadcaster
     _config = config
     _nodeinfo_broadcaster = nodeinfo_broadcaster
+
+
+def _supports_unmonitored() -> bool:
+    """Only Meshpoint's native concentrator builds its own User packets."""
+    if _config is None or not is_gateway_platform(_config):
+        return False
+    sources = _config.capture.sources or []
+    return (
+        "concentrator" in sources
+        and "meshtasticd" not in sources
+        and not _config.device.radio_hat.startswith("pimesh-")
+    )
 
 
 def build_nodeinfo_status(ni) -> dict:
@@ -66,6 +78,8 @@ def build_nodeinfo_status(ni) -> dict:
     return {
         "interval_minutes": ni.interval_minutes,
         "startup_delay_seconds": ni.startup_delay_seconds,
+        "unmonitored": ni.unmonitored is True,
+        "unmonitored_supported": _supports_unmonitored(),
         "running": running,
         "last_sent_at": last_sent,
         "next_due_at": next_due,
@@ -75,6 +89,7 @@ def build_nodeinfo_status(ni) -> dict:
 class NodeInfoUpdate(BaseModel):
     interval_minutes: Optional[int] = None
     startup_delay_seconds: Optional[int] = None
+    unmonitored: StrictBool = False
 
 
 @router.put("")
@@ -94,6 +109,9 @@ async def update_nodeinfo(
     ``startup_delay_seconds`` only applies at service start, so changes
     require a restart to take effect on the next boot.
 
+    ``unmonitored`` applies to the next native NodeInfo, including directed
+    exchanges. Saving it does not request a transmission.
+
     If the broadcaster isn't running at all (e.g., TX disabled at
     boot, radio backend not ready), a restart is required to start
     it; ``interval_hot_reloaded`` will be ``false`` in that case.
@@ -102,10 +120,6 @@ async def update_nodeinfo(
         raise HTTPException(503, "Config not loaded")
 
     ni = _config.transmit.nodeinfo
-    updates: dict = {}
-    interval_changed = False
-    startup_delay_changed = False
-
     if req.interval_minutes is not None:
         if req.interval_minutes != 0 and not 5 <= req.interval_minutes <= 1440:
             raise HTTPException(
@@ -113,30 +127,32 @@ async def update_nodeinfo(
                 "interval_minutes must be 0 (disabled) or 5-1440 "
                 "(5 min to 24 hr)",
             )
-        ni.interval_minutes = req.interval_minutes
-        updates["interval_minutes"] = req.interval_minutes
-        interval_changed = True
     if req.startup_delay_seconds is not None:
         if not 0 <= req.startup_delay_seconds <= 3600:
             raise HTTPException(
                 400, "startup_delay_seconds must be 0-3600"
             )
-        ni.startup_delay_seconds = req.startup_delay_seconds
-        updates["startup_delay_seconds"] = req.startup_delay_seconds
-        startup_delay_changed = True
+    if "unmonitored" in req.model_fields_set and not _supports_unmonitored():
+        raise HTTPException(409, "Unmonitored status requires native Meshtastic NodeInfo")
 
+    # Reapplying the current interval interrupts the startup delay. Ignore
+    # unchanged fields even when a client submits the entire form.
+    updates = {
+        key: value
+        for key, value in req.model_dump(exclude_unset=True, exclude_none=True).items()
+        if getattr(ni, key) != value
+    }
     if updates:
-        full_nodeinfo = {
-            "interval_minutes": ni.interval_minutes,
-            "startup_delay_seconds": ni.startup_delay_seconds,
-        }
         try:
             save_section_to_yaml(
-                "transmit", {"nodeinfo": full_nodeinfo}
+                "transmit", {"nodeinfo": updates}, merge_subsection="nodeinfo"
             )
         except PermissionError as exc:
             raise HTTPException(403, str(exc))
+        for key, value in updates.items():
+            setattr(ni, key, value)
 
+    interval_changed = "interval_minutes" in updates
     interval_hot_reloaded = False
     if (
         interval_changed
@@ -146,9 +162,8 @@ async def update_nodeinfo(
         _nodeinfo_broadcaster.set_interval(req.interval_minutes)
         interval_hot_reloaded = True
 
-    restart_required = bool(updates) and (
-        startup_delay_changed
-        or (interval_changed and not interval_hot_reloaded)
+    restart_required = "startup_delay_seconds" in updates or (
+        interval_changed and not interval_hot_reloaded
     )
 
     return {
