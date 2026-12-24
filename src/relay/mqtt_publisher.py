@@ -215,17 +215,17 @@ class MqttPublisher:
             self._publish_count += 1
             self._last_publish_monotonic = time.monotonic()
             logger.debug("MQTT published %s (%s)", packet.packet_id, packet.packet_type.value)
-        if self._ha_discovery:
+        discovery = self._ha_discovery
+        if discovery and self._config.homeassistant_discovery:
             if published:
-                self._ha_discovery.announce_node(packet)
-                self._ha_discovery.publish_state(packet)
-            # A suppressed POSITION may have no standard MQTT outputs, but
-            # its old retained HA coordinates must not remain current.
-            if packet.packet_type == PacketType.POSITION and not (
+                discovery.announce_node(packet)
+                discovery.publish_state(packet)
+            # Clear a hidden or invalid fix even if the stream wasn't published.
+            if _reports_position(packet) and not (
                 packet.decoded_payload and packet.decoded_payload.get("latitude") is not None
                 and packet.decoded_payload.get("longitude") is not None
             ):
-                self._ha_discovery.clear_position(packet.source_id)
+                discovery.clear_position(packet.source_id)
 
         return published
 
@@ -337,7 +337,7 @@ class MqttPublisher:
                     messages.append(json_msg)
 
         elif packet.protocol == Protocol.MESHCORE:
-            msg = self._mc_formatter.format(packet)
+            msg = self._mc_formatter.format_prepared(packet)
             if msg:
                 messages.append(msg)
 
@@ -356,6 +356,7 @@ class MqttPublisher:
             self._connected_since_monotonic = time.monotonic()
             logger.info("MQTT publisher started as %s", self._gateway_id)
             logger.debug("MQTT connected to broker=%s", self._config.broker)
+            self._ha_discovery = None
             if self._config.homeassistant_discovery and self._client:
                 self._ha_discovery = HomeAssistantDiscovery(self._client, self._gateway_id)
         else:
@@ -386,6 +387,15 @@ class MqttPublisher:
         return f"{root}/{region}"
 
 
+def _reports_position(packet: Packet) -> bool:
+    # Contacts and key-only events are NODEINFO too. They must never create,
+    # move or withdraw a tracker based on a saved position.
+    return packet.packet_type == PacketType.POSITION or (
+        packet.protocol == Protocol.MESHCORE and packet.packet_type == PacketType.NODEINFO
+        and packet.meshcore_advert_position
+    )
+
+
 class HomeAssistantDiscovery:
     """Publishes HA auto-discovery configs for mesh node sensors."""
 
@@ -409,7 +419,10 @@ class HomeAssistantDiscovery:
             sensor = (node_id, field)
             if packet.decoded_payload.get(field) is None or sensor in self._announced_sensors:
                 continue
-            topic, config_payload = build_config(node_id)
+            if (field == "latitude" and packet.protocol == Protocol.MESHCORE
+                    and not _reports_position(packet)):
+                continue
+            topic, config_payload = build_config(node_id, packet.protocol)
             result = self._client.publish(topic, config_payload, qos=1, retain=True)
             if result.rc == 0:
                 self._announced_sensors.add(sensor)
@@ -446,7 +459,7 @@ class HomeAssistantDiscovery:
                 )
             return
 
-        if packet.packet_type == PacketType.POSITION:
+        if _reports_position(packet):
             lat = payload.get("latitude")
             lon = payload.get("longitude")
             if lat is None or lon is None:
@@ -470,21 +483,21 @@ class HomeAssistantDiscovery:
         if node_id:
             self._client.publish(f"meshpoint/{node_id}/position", b"", qos=1, retain=True)
 
-    def _device_block(self, node_id: str) -> dict:
+    def _device_block(self, node_id: str, protocol: Protocol) -> dict:
         return {
             "identifiers": [f"meshpoint_{node_id}"],
             "name": f"Mesh Node {node_id[-4:]}",
-            "manufacturer": "Meshtastic",
+            "manufacturer": "MeshCore" if protocol == Protocol.MESHCORE else "Meshtastic",
             "via_device": self._gateway_id,
         }
 
-    def _battery_config(self, node_id: str) -> tuple[str, str]:
+    def _battery_config(self, node_id: str, protocol: Protocol) -> tuple[str, str]:
         import json
         topic = f"{self.DISCOVERY_PREFIX}/sensor/meshpoint_{node_id}/battery/config"
         config = {
             "name": "Battery",
             "unique_id": f"meshpoint_{node_id}_battery",
-            "device": self._device_block(node_id),
+            "device": self._device_block(node_id, protocol),
             "state_topic": f"meshpoint/{node_id}/telemetry",
             "value_template": "{{ value_json.battery_level }}",
             "unit_of_measurement": "%",
@@ -492,13 +505,13 @@ class HomeAssistantDiscovery:
         }
         return topic, json.dumps(config)
 
-    def _temperature_config(self, node_id: str) -> tuple[str, str]:
+    def _temperature_config(self, node_id: str, protocol: Protocol) -> tuple[str, str]:
         import json
         topic = f"{self.DISCOVERY_PREFIX}/sensor/meshpoint_{node_id}/temperature/config"
         config = {
             "name": "Temperature",
             "unique_id": f"meshpoint_{node_id}_temperature",
-            "device": self._device_block(node_id),
+            "device": self._device_block(node_id, protocol),
             "state_topic": f"meshpoint/{node_id}/telemetry",
             "value_template": "{{ value_json.temperature }}",
             "unit_of_measurement": "\u00b0C",
@@ -506,13 +519,13 @@ class HomeAssistantDiscovery:
         }
         return topic, json.dumps(config)
 
-    def _gps_tracker_config(self, node_id: str) -> tuple[str, str]:
+    def _gps_tracker_config(self, node_id: str, protocol: Protocol) -> tuple[str, str]:
         import json
         topic = f"{self.DISCOVERY_PREFIX}/device_tracker/meshpoint_{node_id}/config"
         config = {
             "name": "Location",
             "unique_id": f"meshpoint_{node_id}_tracker",
-            "device": self._device_block(node_id),
+            "device": self._device_block(node_id, protocol),
             "json_attributes_topic": f"meshpoint/{node_id}/position",
             "source_type": "gps",
         }

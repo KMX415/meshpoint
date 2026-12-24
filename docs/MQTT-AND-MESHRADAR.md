@@ -283,9 +283,8 @@ be between 12 and 15 bits; 12 shares the least precise position.
 
 ### Home Assistant
 
-Enable JSON mirror and HA auto-discovery and the broker will receive
-discovery configs that automatically create sensors per node:
-battery, temperature, GPS position.
+Enable Home Assistant discovery to announce battery, temperature and GPS
+entities as eligible packets arrive. The Meshtastic JSON mirror is optional.
 
 ```yaml
 mqtt:
@@ -297,6 +296,19 @@ mqtt:
 Sensors appear as `sensor.meshpoint_<node_id>_battery`,
 `sensor.meshpoint_<node_id>_temperature`,
 `device_tracker.meshpoint_<node_id>`.
+
+For MeshCore, include `MeshCore` in `mqtt.publish_channels`. A GPS tracker
+updates when a companion advert matches one recent radio log with a complete
+position for the same public key. Contact imports, key-only adverts and
+ambiguous matches leave the tracker alone. The MQTT publish count includes
+other packets and does not confirm that Home Assistant received a GPS update.
+
+The MeshCore JSON stream and retained `meshpoint/<node_id>/position` topic
+use the same location precision. Nested `adv_lat` and `adv_lon` follow that
+setting too. MQTT includes selected advert metadata and omits raw frames
+and saved contact routes even at exact precision. With discovery enabled,
+the next matched advert with a hidden, invalid or explicitly unset position
+clears that node's retained position. This does not erase history.
 
 ---
 

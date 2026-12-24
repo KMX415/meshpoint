@@ -103,6 +103,9 @@ class Packet:
     ok_to_mqtt: Optional[bool] = None
     # A readable PSK frame with an unresolved channel is for local display only.
     channel_unverified: bool = False
+    # Live companion advert matched to one complete RF position field.
+    # Capture-only provenance, never restored from a contact or serialized.
+    meshcore_advert_position: bool = False
 
     @property
     def hop_count(self) -> int:
