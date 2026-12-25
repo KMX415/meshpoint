@@ -85,6 +85,11 @@ class PluginCatalog {
         return Object.values(this.sourcePresets).find(preset => preset.url === source?.url)?.label || source?.url || 'Source not recorded';
     }
 
+    shortRevision(source) {
+        const revision = [source?.ref, source?.commit].find(value => typeof value === 'string' && value.trim());
+        return revision?.trim().slice(0, 8) || '';
+    }
+
     async setDownloads() {
         const enabled = this.permission.checked;
         this.permission.disabled = true;
@@ -142,7 +147,7 @@ class PluginCatalog {
             for (const source of data.sources) {
                 const row = document.createElement('div'); row.className = 'store-source';
                 const label = document.createElement('span');
-                label.textContent = `${this.sourceName(source)} · ${source.url} · ${source.ref.slice(0, 8)}`;
+                label.textContent = [this.sourceName(source), source.url, this.shortRevision(source)].filter(Boolean).join(' · ');
                 row.append(label, this.button('Reload catalog', () => this.browse(source)));
                 const repin = this.button('Update source revision', async () => {
                     if (!this.sourcesEnabled) return;
@@ -204,7 +209,8 @@ class PluginCatalog {
         const previews = metadata.filter(item => !remote.some(entry => entry.id === item.id && entry.kind === 'app'));
         const unknownInstalled = [...this.installedPlugins.values()]
             .filter(item => ![...remote, ...previews].some(entry => entry.id === item.id && entry.kind === 'app'))
-            .map(item => ({...item, name:item.id, kind:'app', category:'Other'}));
+            // Only a catalog can supply a download target. Keep installed provenance on runtime.
+            .map(item => ({...item, name:item.id, kind:'app', category:'Other', source:null}));
         const groups = new Map();
         for (const entry of remote) {
             const key = `${entry.kind}:${entry.id}`;
@@ -258,9 +264,12 @@ class PluginCatalog {
         const details = document.createElement('details'); details.className = 'store-card__details';
         const summary = document.createElement('summary'); summary.textContent = 'Requirements & source';
         const hardware = document.createElement('p'); hardware.textContent = entry.hardware || 'See the module documentation for setup requirements.';
-        const source = document.createElement('p'); source.textContent = entry.source
-            ? `${entry.source.url} · ${entry.source.ref.slice(0, 8)} · v${entry.version}`
-            : 'Preview from this development build. No download source selected.';
+        const source = document.createElement('p');
+        const origin = entry.source || entry.runtime?.source;
+        const version = entry.source ? entry.version : entry.runtime?.version;
+        source.textContent = origin
+            ? [origin.url || 'Source not recorded', this.shortRevision(origin), version && `v${version}`].filter(Boolean).join(' · ')
+            : entry.installed ? 'Source not recorded.' : 'Preview from this development build. No download source selected.';
         const author = document.createElement('p'); author.textContent = `By ${entry.author || (entry.id === 'p25' ? 'Meshpoint contributors' : null) || (window.MESHPOINT_MODULES.some(item => item.id === entry.id && entry.kind === 'app') ? 'Einstein PD2EMC' : 'Author not specified')}`;
         details.append(summary, hardware, source, author);
         const maintainer = document.createElement('p');
@@ -318,7 +327,12 @@ class PluginCatalog {
 
     async install(entry, button, updating) {
         if (!this.sourcesEnabled) return;
-        if (updating && !window.confirm(`Update ${entry.id} from ${entry.source.ref.slice(0, 8)}? Disable it and restart Meshpoint first.`)) return;
+        if (updating) {
+            const current = this.shortRevision(entry.runtime?.source);
+            const from = current ? ` from ${current}` : '';
+            const target = this.shortRevision(entry.source) || 'the selected catalog revision';
+            if (!window.confirm(`Update ${entry.id}${from} to ${target}? Disable it and restart Meshpoint first.`)) return;
+        }
         button.disabled = true; this.status.textContent = `Downloading ${entry.name}...`;
         try {
             await this.request(updating ? '/update' : '/install', {method:'POST', headers:{'Content-Type':'application/json'},
