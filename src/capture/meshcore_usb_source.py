@@ -210,10 +210,16 @@ class MeshcoreUsbCaptureSource(CaptureSource):
 
     def _check_usb_presence(self) -> None:
         """Detect removed Linux USB nodes without probing or resetting the radio."""
-        if (self._connected and self._resolved_port
-                and self._resolved_port.startswith("/dev/")
-                and os.name == "posix" and not os.path.exists(self._resolved_port)):
+        if self._connected and self._port_missing():
             self._trigger_reconnect("USB device removed")
+
+    def _port_missing(self) -> bool:
+        return bool(
+            self._resolved_port
+            and self._resolved_port.startswith("/dev/")
+            and os.name == "posix"
+            and not os.path.exists(self._resolved_port)
+        )
 
     async def _connect(self, port: str) -> None:
         try:
@@ -331,7 +337,17 @@ class MeshcoreUsbCaptureSource(CaptureSource):
                     return
 
                 attempt += 1
-                if attempt >= 2 and self._resolved_port and self.connection_type == "serial":
+                # A replugged companion can come back under another name
+                # (ttyACM0 -> ttyACM1). Only search when the old node is gone:
+                # probing opens every other USB serial port.
+                port = await self._resolve_port() if self._port_missing() else None
+                if port and port != self._resolved_port:
+                    logger.info(
+                        "MeshCore USB companion moved from %s to %s",
+                        self._resolved_port, port,
+                    )
+                    self._resolved_port = port
+                elif attempt >= 2 and self._resolved_port and self.connection_type == "serial":
                     from src.capture.meshcore_dtr import pulse_dtr_reset
 
                     await asyncio.to_thread(

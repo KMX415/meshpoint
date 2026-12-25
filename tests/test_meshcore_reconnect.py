@@ -215,6 +215,69 @@ class TestReconnectReentrancyGuard(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(source.connected)
         source._trigger_reconnect.assert_not_called()
 
+    async def _reconnect_with_ports(self, source, present, detected):
+        """Run _reconnect() from ttyACM0; only ports in *present* exist.
+
+        *detected* holds the auto-detect result of each search. Returns the
+        ports passed to _connect() and to the DTR reset, and the detect mock.
+        """
+        source._running = True
+        source._resolved_port = "/dev/ttyACM0"
+        connects, resets = [], []
+
+        async def fake_connect(port):
+            connects.append(port)
+            source._connected = port in present or len(connects) == 3
+
+        async def fake_to_thread(_func, port, _baud):
+            resets.append(port)
+
+        source._connect = fake_connect  # type: ignore[assignment]
+        module = "src.capture.meshcore_usb_source"
+        with patch(f"{module}.asyncio.sleep", AsyncMock()), patch(
+            f"{module}.asyncio.to_thread", fake_to_thread,
+        ), patch(f"{module}.os.name", "posix"), patch(
+            f"{module}.os.path.exists", side_effect=lambda p: p in present,
+        ), patch(
+            "src.capture.meshcore_usb_detect.detect_meshcore_port",
+            AsyncMock(side_effect=detected),
+        ) as detect:
+            await source._reconnect()
+        return connects, resets, detect
+
+    async def test_reconnect_follows_companion_to_new_port_name(self):
+        from src.capture.meshcore_usb_source import MeshcoreUsbCaptureSource
+
+        source = MeshcoreUsbCaptureSource()
+        connects, resets, _ = await self._reconnect_with_ports(
+            source, {"/dev/ttyACM1"}, [None, "/dev/ttyACM1"],
+        )
+        self.assertEqual(connects, ["/dev/ttyACM0", "/dev/ttyACM1"])
+        self.assertEqual(source._resolved_port, "/dev/ttyACM1")
+        # The search just got an answer from it, so it needs no DTR reset.
+        self.assertEqual(resets, [])
+
+    async def test_reconnect_keeps_pinned_port_when_it_is_missing(self):
+        from src.capture.meshcore_usb_source import MeshcoreUsbCaptureSource
+
+        source = MeshcoreUsbCaptureSource(serial_port="/dev/ttyACM0")
+        connects, resets, detect = await self._reconnect_with_ports(
+            source, {"/dev/ttyACM1"}, ["/dev/ttyACM1"],
+        )
+        self.assertEqual(connects, ["/dev/ttyACM0"] * 3)
+        self.assertEqual(resets, ["/dev/ttyACM0"] * 2)
+        detect.assert_not_awaited()
+
+    async def test_reconnect_does_not_probe_while_port_exists(self):
+        from src.capture.meshcore_usb_source import MeshcoreUsbCaptureSource
+
+        source = MeshcoreUsbCaptureSource()
+        connects, _, detect = await self._reconnect_with_ports(
+            source, {"/dev/ttyACM0", "/dev/ttyACM1"}, ["/dev/ttyACM1"],
+        )
+        self.assertEqual(connects, ["/dev/ttyACM0"])
+        detect.assert_not_awaited()
+
     async def test_reconnect_no_ops_while_already_in_progress(self):
         from src.capture.meshcore_usb_source import MeshcoreUsbCaptureSource
 
