@@ -54,6 +54,7 @@ class BustAssetUrlsTest(unittest.TestCase):
     def test_real_index_html_rewrites_every_local_asset(self):
         html = Path("frontend/index.html").read_text(encoding="utf-8")
         out = bust_asset_urls(html, token="t0k")
+        self.assertIn('src="js/settings/plugin_catalog.js?v=t0k"', out)
         leftovers = re.findall(
             r'(?:src|href)="(?!https?://|//)[^"?]+\.(?:js|css)"',
             out,
