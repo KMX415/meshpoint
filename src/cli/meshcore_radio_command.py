@@ -8,6 +8,7 @@ and custom manual entry.
 from __future__ import annotations
 
 import argparse
+import os
 import subprocess
 import sys
 import time
@@ -20,11 +21,12 @@ from src.cli.meshcore_radio_config import (
     configure_radio,
     query_radio,
 )
+from src.config import _get_local_yaml_path
 
 _REBOOT_WAIT_SECONDS = 8
 _PORT_RELEASE_DELAY_SECONDS = 3
 
-_LOCAL_CONFIG_PATH = Path("config/local.yaml")
+_PERSISTENT_PORTS = ("/dev/serial/by-id/", "/dev/serial/by-path/")
 
 PRESET_CHOICES = list(REGION_PRESETS.keys()) + ["custom"]
 
@@ -40,7 +42,17 @@ _REGION_MAP = {
 
 def run_meshcore_radio(args: argparse.Namespace) -> None:
     """Entry point called from the CLI dispatcher."""
-    port = args.port or _auto_detect_port()
+    port = args.port
+    if not port:
+        _, mc_usb = _read_usb_config(_get_local_yaml_path())
+        # A USB path stored under TCP settings is inactive.
+        if mc_usb.get("connection_type") != "tcp":
+            port = _persistent_pin(mc_usb)
+        port = port or _auto_detect_port()
+    if port and port.startswith(_PERSISTENT_PORTS) and not os.path.exists(port):
+        print(f"  Pinned MeshCore device is unavailable at {port}.")
+        print("  Reconnect the companion or specify --port for this command.")
+        sys.exit(1)
     if not port:
         print("  No MeshCore USB device found.")
         print("  Connect a device or specify --port manually.")
@@ -64,6 +76,30 @@ def run_meshcore_radio(args: argparse.Namespace) -> None:
 
     _reboot_and_redetect(port)
     _prompt_reboot_or_restart()
+
+
+def _read_usb_config(path: Path) -> tuple[dict | None, dict]:
+    """Missing config allows discovery. Unreadable settings might hide a pin."""
+    try:
+        with path.open() as fh:
+            config = yaml.safe_load(fh)
+    except FileNotFoundError:
+        return None, {}
+    except (OSError, UnicodeError, yaml.YAMLError):
+        sys.exit("  Cannot read MeshCore settings. Check the local configuration.")
+    if config is None:
+        config = {}
+    capture = config.get("capture", {}) if isinstance(config, dict) else None
+    mc_usb = capture.get("meshcore_usb", {}) if isinstance(capture, dict) else None
+    if not isinstance(mc_usb, dict):
+        sys.exit("  Invalid MeshCore settings. Check capture.meshcore_usb.")
+    return config, mc_usb
+
+
+def _persistent_pin(mc_usb: dict) -> str | None:
+    """Honor a persistent USB pin even when auto-detect is also enabled."""
+    port = mc_usb.get("serial_port")
+    return port if isinstance(port, str) and port.startswith(_PERSISTENT_PORTS) else None
 
 
 def _auto_detect_port() -> str | None:
@@ -234,6 +270,11 @@ def _reboot_and_redetect(original_port: str) -> str:
     print("  Companion rebooting...")
     time.sleep(_REBOOT_WAIT_SECONDS)
 
+    # Discovery only returns transient tty names, never a persistent alias.
+    if original_port.startswith(_PERSISTENT_PORTS):
+        print(f"  Keeping pinned port {original_port}.")
+        return original_port
+
     new_port = _auto_detect_port()
     if not new_port:
         print(f"  Device not found after reboot. Keeping port {original_port}.")
@@ -258,19 +299,17 @@ def _reboot_and_redetect(original_port: str) -> str:
 
 
 def _enable_auto_detect() -> None:
-    """Switch meshcore_usb to auto-detect and clear any pinned port.
+    """Switch meshcore_usb to auto-detect when a transient port moves.
 
     This is the durable fix for ACM-number drift during companion
     reboots. The runtime source will scan for MeshCore-compatible USB
     devices on startup and pick whichever one shows up.
     """
-    if not _LOCAL_CONFIG_PATH.exists():
+    path = _get_local_yaml_path()
+    config, mc_usb = _read_usb_config(path)
+    # An explicit --port override must never erase a saved device or socket pin.
+    if config is None or mc_usb.get("connection_type") == "tcp" or _persistent_pin(mc_usb):
         return
-
-    with open(_LOCAL_CONFIG_PATH) as fh:
-        config = yaml.safe_load(fh) or {}
-
-    mc_usb = config.get("capture", {}).get("meshcore_usb", {}) or {}
 
     already_auto = mc_usb.get("auto_detect", False) is True
     no_pinned_port = mc_usb.get("serial_port") in (None, "")
@@ -284,17 +323,20 @@ def _enable_auto_detect() -> None:
     updated_yaml = yaml.dump(config, default_flow_style=False, sort_keys=False)
 
     try:
-        with open(_LOCAL_CONFIG_PATH, "w") as fh:
+        with path.open("w") as fh:
             fh.write(updated_yaml)
     except PermissionError:
+        # Keep the privileged fallback limited to the original install path.
+        if path != Path("config/local.yaml").resolve():
+            raise
         import tempfile
         with tempfile.NamedTemporaryFile(mode="w", suffix=".yaml", delete=False) as tmp:
             tmp.write(updated_yaml)
             tmp_path = tmp.name
         subprocess.run(
-            ["sudo", "cp", tmp_path, str(_LOCAL_CONFIG_PATH)],
+            ["sudo", "cp", tmp_path, str(path)],
             check=True,
         )
         Path(tmp_path).unlink(missing_ok=True)
 
-    print("  Updated config/local.yaml: meshcore_usb -> auto_detect (port unpinned)")
+    print(f"  Updated {path}: meshcore_usb -> auto_detect (port unpinned)")
