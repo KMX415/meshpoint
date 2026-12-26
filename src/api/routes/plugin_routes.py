@@ -25,6 +25,9 @@ def build_router(runtime):
             live_error = next((getattr(service, "failure", "") for owner, service in runtime.live
                                if owner == state.name and getattr(service, "failure", "")), "")
             enabled = runtime.config.plugins.get(state.name, {}).get("enabled") is True
+            if (enabled and not live_error and state.status == "loaded"
+                    and state.registration and state.registration.payload_handlers):
+                live_error = runtime.private_error(state.name)
             reference, host = runtime.dependency(state)
             rows.append({
                 "id": state.name,
@@ -105,6 +108,8 @@ def build_router(runtime):
                 except OSError as exc:
                     raise HTTPException(500, "Could not save plugin configuration") from exc
                 runtime.config.plugins.update(changes)
+                if not req.enabled:
+                    await runtime.revoke_private(changes)
         return {"saved": True, "restart_required": True,
                 "also_disabled": [name for name in changes if name != plugin_id]}
 

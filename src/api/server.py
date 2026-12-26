@@ -197,11 +197,11 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
             await _hydrate_public_keys(pipeline)
 
         await pipeline.start()
-        await plugin_runtime.start(pipeline, ws_manager)
+        tx_service = _build_tx_service(config, pipeline)
+        await plugin_runtime.start(pipeline, ws_manager, tx_service=tx_service)
 
         import asyncio
         message_repo = MessageRepository(pipeline.database)
-        tx_service = _build_tx_service(config, pipeline)
         mc_source = _find_meshcore_source(pipeline)
         meshcore_tx_ref = None
         if tx_service and hasattr(tx_service, '_meshcore_tx'):
