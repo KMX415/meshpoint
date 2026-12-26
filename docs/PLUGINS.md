@@ -145,6 +145,74 @@ All enabled plugins share the Meshpoint account. This separation protects
 against routine backup and restore, without isolating mutually untrusted
 code. Restoring an entire disk image rolls back the marker too.
 
+### Optional Meshtastic PRIVATE_APP transport
+
+An enabled plugin declaring `service` can register a receiver in `register(reg)`.
+This is a narrow binary interface for the native gateway concentrator. It
+does not install a messaging plugin or require its libraries. A service
+without a registered receiver gets no private radio handle. All HTTP routes
+of a plugin registering a receiver require administrator access.
+
+```python
+def register(reg):
+    def receive(payload, *, from_id, to_id, channel, packet_id, rssi, snr):
+        # Enqueue work in the plugin. Keep the event loop responsive.
+        inbox.put_nowait((from_id, channel, payload))
+
+    reg.add_payload_handler(256, b"Q", receive)
+    reg.add_service("example", lambda ctx: MyService(ctx.private_app))
+```
+
+Use a nonempty bytes prefix specific to your protocol. The prefix is part
+of the payload. Overlapping prefixes on one channel conflict. The service
+gets `None` if the radio, local identity or channel is unavailable. The
+handle activates only after successful startup. Disabling the plugin
+revokes it immediately. Check the plugin inventory and restart Meshpoint
+after changing the bound channel, identity or radio, including a concentrator
+restart. Old handles cannot follow a replacement receiver.
+
+The default is the primary channel (slot 0). Secondary channels require both
+the number and the exact local name in the plugin's settings. For example,
+`channel: 1` and `channel_name: Example` must still agree after slots are
+reordered. An optional name also pins the primary. A missing, ambiguous
+or invalid key never falls back to another slot.
+
+Only directed frames for this gateway on the active main RF network and
+the bound PSK slot reach the handler. Serial, meshtasticd, MQTT, PKI,
+broadcasts, self echoes and additional receive-only networks are excluded.
+IDs are eight hexadecimal digits. Signal readings can be absent. A matching
+channel and prefix do not prove peer identity. Authenticate messages and
+apply replay and restore checks inside the plugin before acting on frames.
+Callbacks may be synchronous or async. They run in order with room for
+32 waiting frames. Duplicate source and packet IDs are filtered for up to
+two minutes (256 entries). Keep callbacks short and handle dropped frames.
+
+Meshpoint excludes decoded port 256 traffic from shared packet history,
+dashboard notifications, MQTT and upstream reporting even if no app handles
+the frame. Nonlocal traffic remains subject to existing relay policy.
+Keep private data out of plugin logs and shared settings.
+
+Use the handle on both sides of a multi-frame exchange.
+
+- `radio.node_id` identifies the local gateway.
+- `radio.remaining_budget_ms()` returns a thread-safe snapshot of the
+  native rolling budget, or zero when TX is unavailable. Check this before
+  starting **and** answering a session. Estimate the local cost including
+  retries. A read reserves no airtime. Other traffic and limit edits can
+  change the answer.
+- `await radio.send(payload, dest=peer_id, channel=slot, hop_limit=None)`
+  accepts 1–200 bytes including the registered prefix and a unicast
+  destination. Pass the configured slot explicitly. Omitting the hop
+  limit uses the gateway's setting. A plugin can lower it. Each frame
+  shares normal TX arbitration and gets a final live permission and
+  budget check immediately before submission.
+- `result.status` is `rejected` before submission, `completed` after local
+  radio completion, or `uncertain` if completion could not be established
+  after submission. Only `completed` sets `result.success`. Start local
+  retry timing there. Use protocol acknowledgments for peer delivery.
+  Uncertain sends consume the HAL-calculated airtime conservatively.
+  Cancelling an await cannot recall an already submitted packet.
+
 ## Receiver regions and local channels
 
 Radio starts with manual tuning. The Netherlands preset library is optional,

@@ -15,7 +15,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from typing import Optional
 
-from src.hal.sx1302_access import serialized_hal, send_immediate
+from src.hal.sx1302_access import TX_REJECTED, serialized_hal, send_immediate
 from src.hal.concentrator_config import ConcentratorChannelPlan
 from src.hal.sx1302_signatures import apply_signatures
 from src.hal.sx1302_preamble import (
@@ -415,7 +415,7 @@ class SX1302Wrapper:
             lut.size, rf_chain,
         )
 
-    def send(self, tx_pkt: LgwPktTxS) -> int:
+    def send(self, tx_pkt: LgwPktTxS, *, before_submit=None) -> int:
         """Send without overlapping another native packet; wait for completion.
 
         Returns LGW_HAL_SUCCESS (0) on success, negative on error.
@@ -423,7 +423,9 @@ class SX1302Wrapper:
         if not self._started:
             raise RuntimeError("Concentrator not started, cannot transmit")
 
-        result = send_immediate(self, tx_pkt)
+        result = send_immediate(self, tx_pkt, before_submit=before_submit)
+        if result == TX_REJECTED:
+            return result
         if result != LGW_HAL_SUCCESS:
             logger.error("lgw_send failed (code %d)", result)
         else:
