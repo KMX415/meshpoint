@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import glob
 import logging
+import os
 from typing import Optional
 
 from src.hal.usb_classifier import PortClass, UsbPortClassifier
@@ -23,6 +24,19 @@ logger = logging.getLogger(__name__)
 
 _USB_SERIAL_PATTERNS = ["/dev/ttyUSB*", "/dev/ttyACM*"]
 _PROBE_TIMEOUT_SECONDS = 5.0
+
+
+def ports_used_by_other_services(config) -> frozenset[str]:
+    """Serial ports the config assigns to something other than MeshCore."""
+    ports = []
+    if "serial" in config.capture.sources:
+        ports += [dev.serial_port for dev in config.capture.serial] or [
+            config.capture.serial_port
+        ]
+    # The relay only opens its own port when native transmit is off.
+    if config.relay.enabled and not config.transmit.enabled:
+        ports.append(config.relay.serial_port)
+    return frozenset(port.strip() for port in ports if port and port.strip())
 
 
 def find_serial_candidates(
@@ -50,10 +64,12 @@ def find_serial_candidates(
                 ", ".join(skipped),
             )
 
+    # Config may use /dev/serial/by-id links, so compare the real devices.
+    excluded = {os.path.realpath(p) for p in exclude_ports}
     return sorted(
         p
         for p in candidates
-        if p not in exclude_ports and p not in gps_ports
+        if os.path.realpath(p) not in excluded and p not in gps_ports
     )
 
 
@@ -61,17 +77,29 @@ async def probe_meshcore_device(
     port: str,
     baud: int = 115200,
     timeout: float = _PROBE_TIMEOUT_SECONDS,
+    compatibility: str = "automatic",
+    expected_key: Optional[str] = None,
 ) -> bool:
-    """Connect to *port*, verify it responds, and release the probe connection."""
+    """Connect to *port*, verify it responds, and release the probe connection.
+
+    With *expected_key*, only the companion with that public key counts.
+    """
     mc = None
     detected = False
     try:
         from meshcore import MeshCore, EventType
+        from src.capture.meshcore_serial import create_serial_connection
 
-        mc = await asyncio.wait_for(
-            MeshCore.create_serial(port, baud),
-            timeout=timeout,
-        )
+        # Retain ownership before connecting: a failed connect can leave the
+        # SDK dispatcher and the port open.
+        connection = create_serial_connection(port, baud, compatibility=compatibility)
+        mc = MeshCore(connection)
+        info = await asyncio.wait_for(mc.connect(), timeout=timeout)
+        if info is None:
+            return False
+        if expected_key and info.payload.get("public_key") != expected_key:
+            logger.info("Port %s is a different MeshCore companion, skipping", port)
+            return False
         result = await asyncio.wait_for(
             mc.commands.send_device_query(),
             timeout=timeout,
@@ -87,21 +115,33 @@ async def probe_meshcore_device(
             except Exception:
                 logger.debug("MeshCore probe cleanup failed on %s", port, exc_info=True)
                 detected = False
+            finally:
+                # disconnect() skips the transport if connect() never finished,
+                # and can be cut short before it ends the dispatcher task.
+                mc.stop()
+                await connection.disconnect()
     return detected
 
 
 async def detect_meshcore_port(
     exclude_ports: frozenset[str] = frozenset(),
     baud: int = 115200,
+    compatibility: str = "automatic",
+    expected_key: Optional[str] = None,
 ) -> Optional[str]:
-    """Return the first USB serial port with a responding MeshCore device."""
+    """Return the first USB serial port with a responding MeshCore device.
+
+    With *expected_key*, only the companion with that public key counts.
+    """
     candidates = find_serial_candidates(exclude_ports)
     if not candidates:
         return None
 
     for port in candidates:
         logger.debug("Probing %s for MeshCore device...", port)
-        if await probe_meshcore_device(port, baud):
+        if await probe_meshcore_device(
+            port, baud, compatibility=compatibility, expected_key=expected_key,
+        ):
             logger.info("MeshCore device detected on %s", port)
             return port
 

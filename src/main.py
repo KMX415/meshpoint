@@ -63,6 +63,7 @@ def _add_concentrator_source(coordinator: PipelineCoordinator, config) -> None:
 
 def _add_meshcore_usb_source(coordinator: PipelineCoordinator, config) -> None:
     try:
+        from src.capture.meshcore_usb_detect import ports_used_by_other_services
         from src.capture.meshcore_usb_source import MeshcoreUsbCaptureSource
         usb_cfg = config.capture.meshcore_usb
         coordinator.capture_coordinator.add_source(
@@ -75,6 +76,7 @@ def _add_meshcore_usb_source(coordinator: PipelineCoordinator, config) -> None:
                 connection_type=usb_cfg.connection_type,
                 tcp_host=usb_cfg.tcp_host,
                 tcp_port=usb_cfg.tcp_port,
+                exclude_ports=ports_used_by_other_services(config),
             )
         )
     except ImportError:

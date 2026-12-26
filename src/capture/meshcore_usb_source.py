@@ -56,6 +56,7 @@ class MeshcoreUsbCaptureSource(CaptureSource):
         tcp_port: int = 5000,
         companion_boot_time: float = 2.0,
         serial_compatibility: str = "automatic",
+        exclude_ports: frozenset[str] = frozenset(),
     ):
         if connection_type not in ("serial", "tcp"):
             raise ValueError("Unknown MeshCore transport")
@@ -70,6 +71,8 @@ class MeshcoreUsbCaptureSource(CaptureSource):
         self._auto_detect = auto_detect
         self._companion_boot_time = companion_boot_time
         self._serial_compatibility = serial_compatibility
+        self._exclude_ports = exclude_ports
+        self._companion_key: Optional[str] = None
         self._meshcore = None
         self._queue: asyncio.Queue = asyncio.Queue(maxsize=500)
         self._running = False
@@ -251,6 +254,7 @@ class MeshcoreUsbCaptureSource(CaptureSource):
                 self._connected = False
                 return
 
+            self._companion_key = response.payload.get("public_key")
             await self._cache_device_info_on_connect()
 
             for event_type in (
@@ -340,7 +344,15 @@ class MeshcoreUsbCaptureSource(CaptureSource):
                 # A replugged companion can come back under another name
                 # (ttyACM0 -> ttyACM1). Only search when the old node is gone:
                 # probing opens every other USB serial port.
-                port = await self._resolve_port() if self._port_missing() else None
+                port = None
+                if self._port_missing():
+                    try:
+                        port = await self._resolve_port()
+                    except Exception:
+                        logger.warning(
+                            "MeshCore USB port search failed; will retry",
+                            exc_info=True,
+                        )
                 if port and port != self._resolved_port:
                     logger.info(
                         "MeshCore USB companion moved from %s to %s",
@@ -650,7 +662,12 @@ class MeshcoreUsbCaptureSource(CaptureSource):
         if not self._auto_detect:
             return None
         from src.capture.meshcore_usb_detect import detect_meshcore_port
-        return await detect_meshcore_port(baud=self._baud_rate)
+        return await detect_meshcore_port(
+            exclude_ports=self._exclude_ports,
+            baud=self._baud_rate,
+            compatibility=self._serial_compatibility,
+            expected_key=self._companion_key,
+        )
 
 
 def _extract_signal(payload: dict) -> SignalMetrics:

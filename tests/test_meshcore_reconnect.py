@@ -257,6 +257,16 @@ class TestReconnectReentrancyGuard(unittest.IsolatedAsyncioTestCase):
         # The search just got an answer from it, so it needs no DTR reset.
         self.assertEqual(resets, [])
 
+    async def test_reconnect_survives_a_failed_port_search(self):
+        from src.capture.meshcore_usb_source import MeshcoreUsbCaptureSource
+
+        source = MeshcoreUsbCaptureSource()
+        connects, _, _ = await self._reconnect_with_ports(
+            source, {"/dev/ttyACM1"}, [OSError("USB enumeration failed"), "/dev/ttyACM1"],
+        )
+        self.assertEqual(connects, ["/dev/ttyACM0", "/dev/ttyACM1"])
+        self.assertTrue(source.connected)
+
     async def test_reconnect_keeps_pinned_port_when_it_is_missing(self):
         from src.capture.meshcore_usb_source import MeshcoreUsbCaptureSource
 
