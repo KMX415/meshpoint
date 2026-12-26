@@ -871,6 +871,7 @@ def _build_tx_service(
         device_id=config.device.device_id,
         node_repo=coord.node_repo,
         serial_sources=_find_serial_sources(coord),
+        meshtastic_config=config.meshtastic,
     )
     logger.info(
         "Transmit service ready: MT=%s MC=%s",
@@ -1299,6 +1300,32 @@ def _setup_message_interception(
         src_lower = source.lower()
         return mc_pubkey_canon.get(src_lower[:12], "") or src_lower
 
+    def _resolve_matched_channel_index(matched_index: int) -> int | None:
+        """Map crypto.get_all_keys() index to config.meshtastic.channel_keys index."""
+        crypto = getattr(coord, "_crypto", None)
+        if crypto is None:
+            return None
+        loaded_keys = getattr(crypto, "_keys", None)
+        if not isinstance(loaded_keys, dict):
+            return None
+        has_default = bool(getattr(crypto, "_default_key", None))
+        if has_default:
+            if matched_index == 0:
+                return 0
+            key_pos = matched_index - 1
+        else:
+            key_pos = matched_index
+        loaded_names = list(loaded_keys.keys())
+        if key_pos < 0 or key_pos >= len(loaded_names):
+            return None
+        matched_name = loaded_names[key_pos]
+        for cfg_index, cfg_name in enumerate(
+            config.meshtastic.channel_keys.keys(), start=1
+        ):
+            if cfg_name == matched_name:
+                return cfg_index
+        return None
+
     def on_text_packet(packet: Packet) -> None:
         nonlocal our_node_ids
         # PiMesh may complete its radio handshake after the dashboard starts.
@@ -1348,23 +1375,28 @@ def _setup_message_interception(
                     )
             else:
                 ch_idx = channel_hash_resolver.lookup(packet.channel_hash)
-                if ch_idx is None and packet.matched_channel_index is not None:
-                    message_channel = packet.matched_channel_index
+                keyed_idx = (
+                    _resolve_matched_channel_index(packet.matched_channel_index)
+                    if ch_idx is None and packet.matched_channel_index is not None
+                    else None
+                )
+                if ch_idx is not None:
+                    message_channel = ch_idx
+                    node_id = f"broadcast:{packet.protocol.value}:{ch_idx}"
+                elif keyed_idx is not None:
+                    message_channel = keyed_idx
                     # Same PSK, different remote channel name: keyed bucket.
                     node_id = (
                         f"broadcast:{packet.protocol.value}:keyed:"
-                        f"{packet.matched_channel_index}:"
+                        f"{keyed_idx}:"
                         f"0x{packet.channel_hash:02x}"
                     )
-                elif ch_idx is None:
+                else:
                     # Distinct bucket per unmapped hash (not LongFast).
                     node_id = (
                         f"broadcast:{packet.protocol.value}:"
                         f"unmapped:0x{packet.channel_hash:02x}"
                     )
-                else:
-                    message_channel = ch_idx
-                    node_id = f"broadcast:{packet.protocol.value}:{ch_idx}"
             direction = "received"
         elif is_for_us:
             node_id = packet.source_id or "unknown"
