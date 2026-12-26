@@ -2,7 +2,7 @@
 
 Experimental **Meshpoint Node** support for the [RAK6421 WisMesh Pi HAT](https://store.rakwireless.com/products/meshtastic-raspberry-pi-hat-rak6421) and compatible WisBlock LoRa modules. This path uses **meshtasticd** (Portduino) for RF instead of an SX1302/SX1303 concentrator.
 
-**Status:** Experimental. Available on the **`feat/wismesh-hat`** branch via Settings → Updates → **Experimental: WisMesh Node**. Not merged to Stable (`main`) yet.
+**Experimental.** This guide applies to revisions containing `scripts/upgrade_platform.py`. The original `feat/wismesh-hat` branch predates the upgrade safeguards.
 
 **Do not use on gateway hardware.** RAK Hotspot V2, SenseCap M1, Syncrobit Chameleon, and DIY RAK2287 builds must stay on **Stable (main)**. The Node platform skips the concentrator HAL and replaces it with meshtasticd.
 
@@ -14,7 +14,6 @@ Experimental **Meshpoint Node** support for the [RAK6421 WisMesh Pi HAT](https:/
 |---|---|---|
 | **Hardware** | SX1302/SX1303 concentrator (8-channel) | RAK6421 WisMesh Pi HAT + WisBlock module |
 | **RF owner** | Meshpoint HAL (`libloragw`) | **meshtasticd** |
-| **Branch** | `main` | `feat/wismesh-hat` |
 | **Install** | `./scripts/install.sh` | `./scripts/install.sh --platform node` |
 | **Native 8-channel RX** | Yes | No (single-radio via meshtasticd) |
 | **Dashboard** | Full gateway UI | Same dashboard; RF path differs |
@@ -39,7 +38,7 @@ Meshpoint's Node installer configures **meshtasticd** with the preset for **slot
 | **RAK13300** | SX1262 (standard) | `lora-RAK6421-13300-slot1.yaml` | Validated on `feat/wismesh-hat` |
 | **RAK13302** | SX1262 (high power) | `lora-RAK6421-13302-slot1.yaml` | Supported when that preset ships in your meshtasticd package |
 
-The default in `config/default.yaml` on the Node branch is **`lora-RAK6421-13300-slot1.yaml`**. Override with `meshtasticd.preset` in `local.yaml` if you use a **RAK13302** or a different slot.
+Fresh installations default to **`lora-RAK6421-13302-slot1.yaml`**. Choose the matching module and slot with `MESHTASTICD_PRESET` when provisioning a new radio. Upgrades keep the installed daemon profile, even when it differs from this default.
 
 If meshtasticd logs `Unable to find config for 6421 Pi Hat`, the preset file is missing from `/etc/meshtasticd/config.d/`:
 
@@ -53,31 +52,25 @@ Other WisBlock LoRa modules may work if meshtasticd publishes a matching `lora-R
 
 ---
 
-## Install from dashboard (recommended)
+## Upgrade an existing WisMesh node
 
-1. Open **Settings → Updates** on a gateway running Meshpoint **v0.7.4+** (Stable or RC).
-2. Select **Experimental: WisMesh Node (RAK6421 HAT)**.
-3. Click **Apply update** and confirm the experimental warning.
-4. After the service restarts, SSH in and run:
+1. Make a restorable backup of the installation, service unit, Meshpoint configuration and database, `/etc/meshtasticd` and `/var/lib/meshtasticd`. Keep radio identity and channel keys private. A Git reset alone cannot restore this state.
+2. Verify `device.platform: node` and `capture.sources: [meshtasticd]`. Record the current module, slot, region, modem settings, channels and transmit settings through the connected bridge. Resolve any radio read errors before proceeding.
+3. For the first move from a legacy checkout, use a reviewed revision containing the upgrade helper. The old dashboard cannot check the target. Keep meshtasticd running and avoid stopping Meshpoint while a gateway unit with a concentrator stop hook is loaded. After staging the intended revision, run its application finisher from `/opt/meshpoint` with `sudo bash scripts/apply_finish.sh`. It refreshes dependencies, checks the loaded unit and restarts Meshpoint on success. Do not rerun setup.
+4. Verify that the bridge reconnects with the same radio settings and the dashboard map loads. If migration fails, inspect the unit and any overrides before attempting a restart. Recover from the backup if necessary.
 
-```bash
-cd /opt/meshpoint
-sudo ./scripts/install.sh --platform node
-sudo meshpoint setup
-sudo systemctl restart meshtasticd meshpoint
-```
+For later upgrades, **Settings → Updates** checks the target revision for the platform helper before switching. This also applies to dashboard rollback. The legacy remote update command pulls `main` without that check and is unavailable on WisMesh.
 
-The installer skips the SX1302 HAL, installs **meshtasticd**, applies the RAK6421 LoRa preset, and switches systemd to `meshpoint-node.service` (starts after meshtasticd).
+The bridge leaves existing radio settings alone at startup and reconnect. Only fresh provisioning authorizes a one-time initialization of a local radio with an unset region. Use the explicit radio controls for subsequent edits.
 
 ---
 
-## Install from git (manual)
+## Fresh installation
+
+From a checkout containing the upgrade helper, run the following on a new WisMesh installation.
 
 ```bash
 cd /opt/meshpoint
-sudo git fetch origin
-sudo git checkout feat/wismesh-hat
-sudo git pull origin feat/wismesh-hat
 sudo ./scripts/install.sh --platform node
 sudo meshpoint setup
 sudo systemctl restart meshtasticd meshpoint
@@ -123,13 +116,7 @@ sudo systemctl start meshpoint
 
 ## Return to gateway mode
 
-Gateway users who accidentally applied the experimental channel must move back to Stable and re-run the gateway installer. See [Migrate gateway to Node](MIGRATE-GATEWAY-TO-NODE.md) on the `feat/wismesh-hat` branch for the full two-way procedure (`meshpoint migrate-platform`).
-
-Quick recovery outline:
-
-1. Settings → Updates → **Stable (main)** → Apply (or `git checkout main && git pull`).
-2. `sudo ./scripts/install.sh` (no `--platform node`).
-3. `sudo meshpoint setup` and restart.
+After replacing the HAT with a concentrator, follow [Switch Node back to Gateway](MIGRATE-GATEWAY-TO-NODE.md#switch-node-back-to-gateway). Changing release channels alone does not convert the radio configuration.
 
 ---
 

@@ -48,6 +48,8 @@ class UpstreamClient:
         config: UpstreamConfig,
         identity: DeviceIdentity,
         stats_reporter: Optional[StatsReporter] = None,
+        *,
+        wismesh: bool = False,
     ):
         self._config = config
         self._identity = identity
@@ -59,7 +61,7 @@ class UpstreamClient:
         self._task: Optional[asyncio.Task] = None
         self._heartbeat_task: Optional[asyncio.Task] = None
         self._reconnect_delay = config.reconnect_interval_seconds
-        self._command_handler = self._build_command_handler()
+        self._command_handler = self._build_command_handler(wismesh=wismesh)
         self._listener_task: Optional[asyncio.Task] = None
         self._send_lock = asyncio.Lock()
         self._rate_limiter = RateLimiter(
@@ -328,14 +330,22 @@ class UpstreamClient:
             pass
 
     @staticmethod
-    def _build_command_handler() -> CommandHandler:
+    def _build_command_handler(*, wismesh: bool = False) -> CommandHandler:
         handler = CommandHandler()
         handler.register("ping", execute_ping)
         handler.register("get_status", execute_get_status)
         handler.register("get_metrics", execute_get_metrics)
         handler.register("get_logs", execute_get_logs)
         handler.register("restart_service", execute_restart_service)
-        handler.register("apply_update", execute_apply_update)
+        # The legacy remote executor blindly pulls main, bypassing the
+        # dashboard's target check and restarting even if migrations fail.
+        if wismesh:
+            def require_checked_update(_params):
+                raise RuntimeError("Use the Meshpoint dashboard for a checked WisMesh upgrade")
+
+            handler.register("apply_update", require_checked_update)
+        else:
+            handler.register("apply_update", execute_apply_update)
         return handler
 
     def _build_auth_headers(self) -> dict[str, str]:
