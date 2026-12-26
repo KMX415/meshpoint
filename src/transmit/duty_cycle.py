@@ -7,6 +7,7 @@ transmissions that would exceed the regulatory limit.
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from collections import deque
 from dataclasses import dataclass
@@ -83,6 +84,8 @@ class DutyCycleTracker:
             else DUTY_CYCLE_LIMITS.get(region, 1.0)
         )
         self._records: deque[TxRecord] = deque()
+        # Preflight and final admission may run off the owning event loop.
+        self._lock = threading.RLock()
 
     @property
     def region(self) -> str:
@@ -95,38 +98,43 @@ class DutyCycleTracker:
     @max_duty_percent.setter
     def max_duty_percent(self, value: float) -> None:
         """Apply a validated limit without changing the rolling airtime history."""
-        self._max_duty_percent = value
+        with self._lock:
+            self._max_duty_percent = value
 
     def check_budget(self, airtime_ms: int) -> bool:
         """Return True if there is enough duty cycle budget for this TX."""
-        self._prune_expired()
-        current_ms = sum(r.airtime_ms for r in self._records)
-        window_ms = self._window_seconds * 1000
-        projected_percent = (current_ms + airtime_ms) / window_ms * 100
-        return projected_percent <= self._max_duty_percent
+        with self._lock:
+            self._prune_expired()
+            current_ms = sum(r.airtime_ms for r in self._records)
+            window_ms = self._window_seconds * 1000
+            projected_percent = (current_ms + airtime_ms) / window_ms * 100
+            return projected_percent <= self._max_duty_percent
 
     def record_tx(self, airtime_ms: int) -> None:
         """Log a completed transmission."""
-        self._records.append(TxRecord(
-            timestamp=time.monotonic(),
-            airtime_ms=airtime_ms,
-        ))
+        with self._lock:
+            self._records.append(TxRecord(
+                timestamp=time.monotonic(),
+                airtime_ms=airtime_ms,
+            ))
         self._log_usage()
 
     def current_usage_percent(self) -> float:
         """Current duty cycle usage as a percentage."""
-        self._prune_expired()
-        current_ms = sum(r.airtime_ms for r in self._records)
-        window_ms = self._window_seconds * 1000
-        return (current_ms / window_ms) * 100
+        with self._lock:
+            self._prune_expired()
+            current_ms = sum(r.airtime_ms for r in self._records)
+            window_ms = self._window_seconds * 1000
+            return (current_ms / window_ms) * 100
 
     def remaining_budget_ms(self) -> int:
         """Milliseconds of airtime still available in the current window."""
-        self._prune_expired()
-        current_ms = sum(r.airtime_ms for r in self._records)
-        window_ms = self._window_seconds * 1000
-        max_ms = int(window_ms * self._max_duty_percent / 100)
-        return max(0, max_ms - current_ms)
+        with self._lock:
+            self._prune_expired()
+            current_ms = sum(r.airtime_ms for r in self._records)
+            window_ms = self._window_seconds * 1000
+            max_ms = int(window_ms * self._max_duty_percent / 100)
+            return max(0, max_ms - current_ms)
 
     def _prune_expired(self) -> None:
         """Remove records older than the rolling window."""

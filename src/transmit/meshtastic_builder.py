@@ -23,6 +23,7 @@ PORTNUM_NODEINFO = 4
 PORTNUM_ROUTING = 5
 PORTNUM_TELEMETRY = 67
 PORTNUM_TRACEROUTE = 70
+PORTNUM_PRIVATE_APP = 256
 HW_MODEL_PRIVATE_HW = 255
 MAINS_BATTERY_LEVEL = 101
 
@@ -32,6 +33,22 @@ class MeshtasticPacketBuilder:
 
     def __init__(self, crypto: CryptoService):
         self._crypto = crypto
+
+    def build_private_app(
+        self, payload: bytes, dest: int, source_id: int, packet_id: int, *,
+        channel_key: bytes, channel_hash: int, hop_limit: int,
+    ) -> bytes | None:
+        """Directed binary data on an explicit PSK slot, never PKI or fallback."""
+        if not channel_key or not channel_hash or not 1 <= len(payload) <= 200:
+            return None
+        inner = self._serialize_data(PORTNUM_PRIVATE_APP, payload)
+        ciphertext = self._crypto.encrypt_meshtastic(inner, packet_id, source_id, key=channel_key)
+        if not ciphertext:
+            return None
+        return self._build_header(
+            dest, source_id, packet_id, hop_limit=hop_limit, hop_start=hop_limit,
+            want_ack=False, channel_hash=channel_hash,
+        ) + ciphertext
 
     def build_text_message(
         self,
