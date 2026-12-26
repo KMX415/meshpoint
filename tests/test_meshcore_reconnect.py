@@ -376,6 +376,206 @@ class TestReconnectReentrancyGuard(unittest.IsolatedAsyncioTestCase):
                 pass
 
 
+class TestReconnectChecksCompanionIdentity(unittest.IsolatedAsyncioTestCase):
+    """The real connect, search and reconnect code against simulated ports."""
+
+    OLD, NEW = "/dev/ttyACM0", "/dev/ttyACM1"
+
+    async def _reconnect(self, payloads, *, attempts=3, on_reset=None, **options):
+        """Reconnect a source that used companion "ours" on OLD.
+
+        *payloads* maps each existing port to its SELF_INFO, or to None for a
+        device that does not answer. Records every opened and reset port, and
+        the ports on which the synchronization callback ran.
+        """
+        from types import SimpleNamespace
+        from src.capture.meshcore_usb_source import MeshcoreUsbCaptureSource
+
+        source = MeshcoreUsbCaptureSource(**options)
+        source._running = True
+        source._resolved_port = self.OLD
+        source._companion_key = "ours"
+        self.opened, self.reset, self.synced = [], [], []
+
+        class FakeMeshCore:
+            def __init__(self, connection, **_kwargs):
+                self.port = connection.port
+                self.stop = MagicMock()
+                self.subscribe = MagicMock()
+                self.unsubscribe = MagicMock()
+                self.disconnect = AsyncMock()
+                self.start_auto_message_fetching = AsyncMock()
+                self.stop_auto_message_fetching = AsyncMock()
+                self.commands = SimpleNamespace(send_device_query=AsyncMock(
+                    return_value=SimpleNamespace(type="info", payload={}),
+                ))
+
+            async def connect(self):
+                payload = payloads.get(self.port)
+                return None if payload is None else SimpleNamespace(payload=payload)
+
+        def open_port(port, *_args, **_kwargs):
+            self.opened.append(port)
+            return SimpleNamespace(port=port, disconnect=AsyncMock())
+
+        async def synchronize():
+            self.synced.append(source._resolved_port)
+
+        async def fake_to_thread(_func, port, _baud):
+            self.reset.append(port)
+            if on_reset:
+                on_reset()
+
+        delays = 0
+
+        async def fake_backoff(_delay):
+            nonlocal delays
+            delays += 1
+            source._running = delays <= attempts
+
+        source.set_connected_callback(synchronize)
+        # The boot wait after a reset is not a retry, so do not count it.
+        source._companion_boot_time = 0
+        module = "src.capture.meshcore_usb_source"
+
+        async def fake_sleep(delay):
+            if delay:
+                await fake_backoff(delay)
+
+        with patch.dict("sys.modules", {
+            "meshcore": SimpleNamespace(MeshCore=FakeMeshCore, EventType=MagicMock()),
+            "src.capture.meshcore_serial": SimpleNamespace(
+                create_serial_connection=open_port,
+            ),
+        }), patch(f"{module}.asyncio.sleep", fake_sleep), patch(
+            f"{module}.asyncio.to_thread", fake_to_thread,
+        ), patch(f"{module}.os.name", "posix"), patch(
+            f"{module}.os.path.exists", side_effect=lambda p: p in payloads,
+        ), patch(
+            "src.capture.meshcore_usb_detect.glob.glob",
+            side_effect=lambda pattern: (
+                sorted(payloads) if "ACM" in pattern else []
+            ),
+        ), patch(
+            "src.capture.meshcore_usb_detect.UsbPortClassifier",
+        ):
+            await source._reconnect()
+        pending = [
+            t for t in asyncio.all_tasks() if t.get_name() == "meshcore-on-connected"
+        ]
+        await asyncio.gather(*pending)
+        return source
+
+    async def test_swapped_companions_follow_the_original(self):
+        source = await self._reconnect({
+            self.OLD: {"public_key": "other"}, self.NEW: {"public_key": "ours"},
+        })
+        self.assertTrue(source.connected)
+        self.assertEqual(source._resolved_port, self.NEW)
+        self.assertEqual(self.synced, [self.NEW])
+        self.assertEqual(self.reset, [])
+
+    async def test_original_is_found_while_another_device_holds_its_port(self):
+        source = await self._reconnect({
+            self.OLD: None, self.NEW: {"public_key": "ours"},
+        })
+        self.assertEqual(source._resolved_port, self.NEW)
+        self.assertEqual(self.synced, [self.NEW])
+        self.assertEqual(self.reset, [])
+
+    async def test_wrong_or_missing_identity_is_never_accepted(self):
+        for payload in ({"public_key": "other"}, {"public_key": None}, {}):
+            for options in ({}, {"serial_port": self.OLD}):
+                with self.subTest(payload=payload, options=options):
+                    source = await self._reconnect({self.OLD: payload}, **options)
+                    self.assertFalse(source.connected)
+                    self.assertIsNone(source._meshcore)
+                    self.assertEqual(source._companion_key, "ours")
+                    self.assertEqual(self.synced, [])
+                    self.assertEqual(self.reset, [])
+
+    async def test_companion_changed_between_search_and_connection(self):
+        payloads = {self.NEW: {"public_key": "ours"}}
+        from src.capture import meshcore_usb_detect
+        probe = meshcore_usb_detect.probe_meshcore_device
+
+        async def probe_then_swap(*args, **kwargs):
+            found = await probe(*args, **kwargs)
+            payloads[self.NEW] = {"public_key": "other"}
+            return found
+
+        with patch.object(
+            meshcore_usb_detect, "probe_meshcore_device", probe_then_swap,
+        ):
+            source = await self._reconnect(payloads, attempts=1)
+        self.assertEqual(self.opened, [self.NEW, self.NEW])
+        self.assertFalse(source.connected)
+        self.assertEqual(source._companion_key, "ours")
+        self.assertEqual(self.synced, [])
+
+    async def test_pinned_port_does_not_search_for_a_moved_companion(self):
+        source = await self._reconnect(
+            {self.OLD: {"public_key": "other"}, self.NEW: {"public_key": "ours"}},
+            serial_port=self.OLD,
+        )
+        self.assertFalse(source.connected)
+        self.assertEqual(self.opened, [self.OLD] * 3)
+
+    async def test_silent_companion_is_still_reset_on_its_own_port(self):
+        payloads = {self.OLD: None}
+        source = await self._reconnect(
+            payloads,
+            on_reset=lambda: payloads.update({self.OLD: {"public_key": "ours"}}),
+        )
+        self.assertTrue(source.connected)
+        self.assertEqual(self.reset, [self.OLD])
+
+    async def test_port_now_reserved_is_not_opened_or_reset(self):
+        for options in ({}, {"serial_port": self.OLD}):
+            with self.subTest(options=options):
+                source = await self._reconnect(
+                    {self.OLD: {"public_key": "ours"}},
+                    exclude_ports=frozenset({self.OLD}), **options,
+                )
+                self.assertFalse(source.connected)
+                self.assertEqual(self.opened, [])
+                self.assertEqual(self.reset, [])
+
+    async def test_original_is_found_at_once_when_its_old_port_is_reserved(self):
+        source = await self._reconnect(
+            {self.OLD: None, self.NEW: {"public_key": "ours"}},
+            attempts=1, exclude_ports=frozenset({self.OLD}),
+        )
+        self.assertTrue(source.connected)
+        self.assertNotIn(self.OLD, self.opened)
+
+    async def test_network_companion_may_be_replaced(self):
+        from types import SimpleNamespace
+
+        with patch.dict("sys.modules", {"meshcore.tcp_cx": SimpleNamespace(
+            TCPConnection=lambda *_a: SimpleNamespace(port="tcp"),
+        )}):
+            source = await self._reconnect(
+                {"tcp": {"public_key": "other"}}, connection_type="tcp",
+            )
+        self.assertTrue(source.connected)
+
+    async def test_port_that_becomes_reserved_during_the_reset_is_not_opened(self):
+        link = "/dev/serial/by-id/another-service"
+        links = {}
+        with patch(
+            "src.capture.meshcore_usb_detect.os.path.realpath",
+            side_effect=lambda p: links.get(p, p),
+        ):
+            await self._reconnect(
+                {self.OLD: None}, attempts=2, serial_port=self.OLD,
+                exclude_ports=frozenset({link}),
+                on_reset=lambda: links.update({link: self.OLD}),
+            )
+        self.assertEqual(self.reset, [self.OLD])
+        self.assertEqual(self.opened, [self.OLD])
+
+
 class TestTxClientTimeoutTriggersReconnect(unittest.IsolatedAsyncioTestCase):
     """TxClient command timeouts kick the bound USB source."""
 

@@ -39,6 +39,11 @@ def ports_used_by_other_services(config) -> frozenset[str]:
     return frozenset(port.strip() for port in ports if port and port.strip())
 
 
+def is_same_port(port: str, others: frozenset[str]) -> bool:
+    """Whether *port* is one of *others*, following /dev/serial/by-id links."""
+    return os.path.realpath(port) in {os.path.realpath(p) for p in others}
+
+
 def find_serial_candidates(
     exclude_ports: frozenset[str] = frozenset(),
 ) -> list[str]:
@@ -64,12 +69,10 @@ def find_serial_candidates(
                 ", ".join(skipped),
             )
 
-    # Config may use /dev/serial/by-id links, so compare the real devices.
-    excluded = {os.path.realpath(p) for p in exclude_ports}
     return sorted(
         p
         for p in candidates
-        if os.path.realpath(p) not in excluded and p not in gps_ports
+        if not is_same_port(p, exclude_ports) and p not in gps_ports
     )
 
 
