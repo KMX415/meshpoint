@@ -37,7 +37,7 @@ class TransmitConfigCard {
                     </label>
                     <label class="cfg-field">
                         <span class="cfg-field__label">Max duty cycle (%)</span>
-                        <input class="cfg-field__input" type="number" min="0" max="100" step="0.1" data-tx-duty>
+                        <input class="cfg-field__input" type="number" min="0.1" max="100" step="0.1" data-tx-duty>
                     </label>
                     <label class="cfg-field cfg-field--toggle">
                         <input type="checkbox" data-tx-relay-enable>
@@ -107,7 +107,9 @@ class TransmitConfigCard {
         }
         this._setStatus('success', 'Saved.');
         window.messagingPanel?._loadStatus();
-        this._api.signalRestart('Transmit settings updated.');
+        if (txResult.restart_required) {
+            this._api.signalRestart('Transmit settings updated.');
+        }
     }
 
     _setStatus(kind, message) {
