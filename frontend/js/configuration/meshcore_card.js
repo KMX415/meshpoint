@@ -38,28 +38,38 @@ class MeshcoreConfigCard {
                             <input type="checkbox" data-mc-usb-autodetect checked>
                             <span class="cfg-field__label">Auto-detect serial port</span>
                         </label>
+                        <div class="cfg-mc-usb-picker" data-mc-usb-picker hidden>
+                            <label class="cfg-field">
+                                <span class="cfg-field__label">USB device</span>
+                                <select class="cfg-field__input" data-mc-usb-device aria-describedby="mc-usb-hint"></select>
+                            </label>
+                            <button class="terminal-button" type="button" data-mc-usb-rescan>Rescan USB</button>
+                            <p class="cfg-field__hint" data-mc-usb-hint id="mc-usb-hint" aria-live="polite"></p>
+                        </div>
                         <label class="cfg-field">
                             <span class="cfg-field__label">Pinned serial port</span>
                             <input class="cfg-field__input" type="text"
                                    placeholder="/dev/ttyACM0" data-mc-usb-port>
                         </label>
-                        <label class="cfg-field cfg-field--narrow">
-                            <span class="cfg-field__label">Serial compatibility</span>
-                            <select class="cfg-field__input" data-mc-usb-compatibility>
-                                <option value="automatic">Automatic</option>
-                                <option value="library_default">Library default</option>
-                            </select>
-                            <span class="cfg-field__hint">Automatic releases DTR on CP210x adapters. If your USB companion fails to connect, try Library default, save and restart the service.</span>
-                        </label>
-                        <label class="cfg-field cfg-field--narrow">
-                            <span class="cfg-field__label">Baud rate</span>
-                            <input class="cfg-field__input" type="number" data-mc-usb-baud>
-                        </label>
-                        <label class="cfg-field cfg-field--narrow">
-                            <span class="cfg-field__label">Companion boot time (seconds)</span>
-                            <input class="cfg-field__input" type="number" min="2" max="60" step="any" required data-mc-usb-companion-boot-time>
-                            <span class="cfg-field__hint">Time to wait after resetting the USB companion during reconnect recovery. Increase this for devices that boot slowly. Requires a service restart.</span>
-                        </label>
+                        <div class="cfg-row">
+                            <label class="cfg-field">
+                                <span class="cfg-field__label">Serial compatibility</span>
+                                <select class="cfg-field__input" data-mc-usb-compatibility>
+                                    <option value="automatic">Automatic</option>
+                                    <option value="library_default">Library default</option>
+                                </select>
+                                <span class="cfg-field__hint">Automatic releases DTR on CP210x adapters. If your USB companion fails to connect, try Library default, save and restart the service.</span>
+                            </label>
+                            <label class="cfg-field">
+                                <span class="cfg-field__label">Baud rate</span>
+                                <input class="cfg-field__input" type="number" data-mc-usb-baud>
+                            </label>
+                            <label class="cfg-field">
+                                <span class="cfg-field__label">Boot delay (seconds)</span>
+                                <input class="cfg-field__input" type="number" min="2" max="60" step="any" required data-mc-usb-companion-boot-time>
+                                <span class="cfg-field__hint">Time to wait after resetting the USB companion during reconnect recovery. Increase this for devices that boot slowly. Requires a service restart.</span>
+                            </label>
+                        </div>
                         <div class="cfg-card__actions">
                             <button class="terminal-button terminal-button--primary"
                                     type="submit">Save USB source</button>
@@ -85,6 +95,10 @@ class MeshcoreConfigCard {
         this._statusEl = this._root.querySelector('[data-mc-status]');
         this._usbForm = this._root.querySelector('[data-mc-usb-form]');
         this._usbForm.addEventListener('submit', (e) => this._saveUsbSource(e));
+        this._usbForm.addEventListener('input', () => { this._usbDirty = true; });
+        if (window.MeshcoreUsbSelector) {
+            this._usbSelector = new window.MeshcoreUsbSelector(root, this._api);
+        }
         const radioHost = this._root.querySelector('[data-mc-radio-host]');
         if (radioHost && window.MeshcoreRadioSettings) {
             this._radioSettings = new MeshcoreRadioSettings(this._api);
@@ -108,17 +122,21 @@ class MeshcoreConfigCard {
         const autodetectEl = this._root.querySelector('[data-mc-usb-autodetect]');
         const portEl = this._root.querySelector('[data-mc-usb-port]');
         const modeEl = this._root.querySelector('[data-mc-usb-compatibility]');
-        if (modeEl) {
-            modeEl.value = mcUsb.serial_compatibility === 'library_default' ? 'library_default' : 'automatic';
-            modeEl.disabled = mcUsb.connection_type === 'tcp';
-        }
+        const tcp = mcUsb.connection_type === 'tcp';
+        if (modeEl) modeEl.disabled = tcp;
         const baudEl = this._root.querySelector('[data-mc-usb-baud]');
         const companionBootTimeEl = this._root.querySelector('[data-mc-usb-companion-boot-time]');
-        if (enableEl) enableEl.checked = sources.includes('meshcore_usb');
-        if (autodetectEl) autodetectEl.checked = mcUsb.auto_detect !== false;
-        if (portEl) portEl.value = mcUsb.serial_port || '';
-        if (baudEl && mcUsb.baud_rate != null) baudEl.value = mcUsb.baud_rate;
-        if (companionBootTimeEl && mcUsb.companion_boot_time != null) companionBootTimeEl.value = mcUsb.companion_boot_time;
+        // Refreshing channel or radio status must not overwrite unsaved USB edits.
+        if (tcp || pimesh || window.meshpointReadOnly) this._usbDirty = false;
+        if (!this._usbDirty) {
+            if (enableEl) enableEl.checked = sources.includes('meshcore_usb');
+            if (autodetectEl) autodetectEl.checked = mcUsb.auto_detect !== false;
+            if (portEl) portEl.value = mcUsb.serial_port || '';
+            if (modeEl) modeEl.value = mcUsb.serial_compatibility === 'library_default' ? 'library_default' : 'automatic';
+            if (baudEl && mcUsb.baud_rate != null) baudEl.value = mcUsb.baud_rate;
+            if (companionBootTimeEl && mcUsb.companion_boot_time != null) companionBootTimeEl.value = mcUsb.companion_boot_time;
+        }
+        this._usbSelector?.render(config, Boolean(cap.meshcore_usb && !tcp && !pimesh && !window.meshpointReadOnly));
 
         const mc = (config && config.meshcore) || {};
         if (!mc.connected) {
@@ -134,6 +152,7 @@ class MeshcoreConfigCard {
 
     async _saveUsbSource(event) {
         event.preventDefault();
+        if (window.meshpointReadOnly) return;
         const status = this._root.querySelector('[data-mc-usb-status]');
         status.dataset.kind = 'pending';
         status.textContent = 'Saving…';
@@ -147,6 +166,7 @@ class MeshcoreConfigCard {
             companion_boot_time: Number(this._root.querySelector('[data-mc-usb-companion-boot-time]').value),
         });
         if (result) {
+            this._usbDirty = false;
             status.dataset.kind = 'success';
             status.textContent = 'Saved.';
             if (result.restart_required) {
@@ -157,7 +177,7 @@ class MeshcoreConfigCard {
             await this._api.refresh();
         } else {
             status.dataset.kind = 'error';
-            status.textContent = 'Save failed.';
+            status.textContent = this._api.lastError?.() || 'Save failed.';
         }
     }
 

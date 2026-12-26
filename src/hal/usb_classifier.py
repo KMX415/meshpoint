@@ -25,7 +25,8 @@ from __future__ import annotations
 
 import logging
 import os
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 from typing import Optional
@@ -53,6 +54,7 @@ class PortInfo:
     manufacturer: Optional[str]
     product: Optional[str]
     port_class: PortClass
+    serial_number: Optional[str] = field(default=None, repr=False)
 
 
 class UsbPortClassifier:
@@ -99,6 +101,7 @@ class UsbPortClassifier:
                     manufacturer=entry.manufacturer,
                     product=entry.product,
                     port_class=self.classify(entry.vid),
+                    serial_number=getattr(entry, "serial_number", None),
                 )
             )
         return infos
@@ -138,6 +141,7 @@ class StablePortInfo:
     vid: Optional[int]
     pid: Optional[int]
     port_class: PortClass = PortClass.UNKNOWN
+    by_id_ambiguous: bool = False
 
 
 def list_serial_ports_with_stable_paths() -> list[StablePortInfo]:
@@ -146,8 +150,12 @@ def list_serial_ports_with_stable_paths() -> list[StablePortInfo]:
     by_id = _resolve_symlinks(_BY_ID_DIR)
     by_path = _resolve_symlinks(_BY_PATH_DIR)
 
+    # A shared udev link has only one target. Check the adapters themselves
+    # so identical boards cannot appear to have a unique by-id path.
+    devices = classifier.list_ports()
+    identities = Counter((p.vid, p.pid, p.serial_number) for p in devices)
     ports: list[StablePortInfo] = []
-    for info in classifier.list_ports():
+    for info in devices:
         try:
             real = os.path.realpath(info.device)
         except OSError:
@@ -169,6 +177,9 @@ def list_serial_ports_with_stable_paths() -> list[StablePortInfo]:
                 vid=info.vid,
                 pid=info.pid,
                 port_class=info.port_class,
+                by_id_ambiguous=bool(id_path) and identities[
+                    (info.vid, info.pid, info.serial_number)
+                ] > 1,
             )
         )
     return ports

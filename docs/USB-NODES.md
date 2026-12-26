@@ -114,6 +114,22 @@ MeshCore on **Configuration → MeshCore**. Pin **both** serial ports
 board when two are plugged in. See
 [Hardware Matrix > Heltec USB enumeration](HARDWARE-MATRIX.md#heltec-v3-vs-v4-usb-enumeration-gotcha).
 
+In **Configuration → MeshCore → USB capture source**, check **Include
+meshcore_usb capture source**. **Rescan USB** refreshes the list without
+opening a port or changing the saved selection. Choose a **USB device**.
+
+- **Device ID** (`/dev/serial/by-id/…`) follows a radio between sockets
+  when its USB ID is unique. If two adapters share an ID, use **USB socket**.
+- **USB socket** (`/dev/serial/by-path/…`) follows the physical port, even
+  if you replace the radio. Keep the hub and socket arrangement the same.
+- **Temporary name** (such as `/dev/ttyACM0`) can change on reboot.
+  **Manual entry** lets you type a path, even while a radio is unplugged.
+
+Check **Pinned serial port**, click **Save USB source**, then restart the
+service. The pin takes priority over auto-detect. To remove the pin, choose
+**Automatic detection**, save and restart. On gateways, auto-detect enables
+capture even when **Include** is unchecked. On Node, **Include** is required.
+
 ---
 
 ## YAML (optional)

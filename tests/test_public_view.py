@@ -66,7 +66,9 @@ def test_index_bookmark_uses_dashboard_session_and_versioned_assets(public_app):
         response = admin.get(path)
         assert response.status_code == 200
         assert response.headers["cache-control"] == "no-cache"
-        assert f"js/configuration/meshcore_card.js?v={BOOT_TOKEN}" in response.text
+        selector = f"js/configuration/meshcore_usb_selector.js?v={BOOT_TOKEN}"
+        card = f"js/configuration/meshcore_card.js?v={BOOT_TOKEN}"
+        assert response.text.index(selector) < response.text.index(card)
 
 
 def test_default_disabled(public_app):

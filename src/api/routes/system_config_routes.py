@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -13,6 +14,7 @@ from src.api.audit.dependencies import get_audit_writer
 from src.api.auth.dependencies import require_admin
 from src.api.auth.jwt_session import SessionClaims
 from src.config import AppConfig, save_section_to_yaml
+from src.platform_guards import is_gateway_platform
 
 logger = logging.getLogger(__name__)
 
@@ -109,6 +111,47 @@ async def update_storage(
     return {"saved": True, "restart_required": restart_needed, "updates": updates}
 
 
+def _serial_ports():
+    from src.hal.usb_classifier import list_serial_ports_with_stable_paths
+
+    try:
+        return list_serial_ports_with_stable_paths()
+    except OSError as exc:
+        raise HTTPException(503, "Could not check USB devices. Rescan and try again.") from exc
+
+
+def _validate_meshcore_pin(config: AppConfig, pin: str) -> None:
+    """Compare aliases without opening a port or requiring the radio to be online."""
+    from src.hal.usb_classifier import PortClass
+
+    if "\x00" in pin:
+        raise HTTPException(400, "Invalid serial path")
+
+    # Resolve for comparison only. Persist the selected alias exactly as supplied.
+    target = os.path.normcase(os.path.realpath(pin))
+    aliases = {pin}
+    for port in _serial_ports():
+        paths = {port.device, port.by_id, port.by_path, port.stable_path}
+        if pin not in paths and target != os.path.normcase(os.path.realpath(port.device)):
+            continue
+        if port.port_class is PortClass.GPS_KNOWN:
+            raise HTTPException(409, "This port belongs to a GPS receiver.")
+        if pin == port.by_id and port.by_id_ambiguous:
+            raise HTTPException(409, "Multiple devices share this USB ID. Select a USB socket instead.")
+        aliases.update(p for p in paths if p)
+
+    def matches(path: str | None) -> bool:
+        return bool(path) and (path in aliases or os.path.normcase(os.path.realpath(path)) == target)
+
+    capture = config.capture
+    if "serial" in (capture.sources or []):
+        serial = [d.serial_port for d in capture.serial] or [capture.serial_port]
+        if any(matches(p) for p in serial):
+            raise HTTPException(409, "This port is assigned to Meshtastic serial capture.")
+    if config.relay.enabled and not config.transmit.enabled and matches(config.relay.serial_port):
+        raise HTTPException(409, "This port is assigned to the Meshtastic USB relay.")
+
+
 @router.put("/capture/meshcore-usb")
 async def update_meshcore_usb(
     req: MeshcoreUsbUpdate,
@@ -129,8 +172,8 @@ async def update_meshcore_usb(
             usb_updates[key] = value
 
     sources = list(_config.capture.sources or [])
+    has_usb = "meshcore_usb" in sources
     if req.enable_source is not None:
-        has_usb = "meshcore_usb" in sources
         if req.enable_source and not has_usb:
             sources.append("meshcore_usb")
             capture_updates["sources"] = sources
@@ -140,6 +183,16 @@ async def update_meshcore_usb(
 
     if not usb_updates and not capture_updates:
         return {"saved": False, "restart_required": False}
+
+    pin = usb_updates.get("serial_port", mc_usb.serial_port)
+    if pin and mc_usb.connection_type == "serial":
+        # Gateway auto-detect also activates an unlisted source at startup.
+        gateway = is_gateway_platform(_config)
+        active = has_usb or (gateway and mc_usb.auto_detect)
+        auto = usb_updates.get("auto_detect", mc_usb.auto_detect)
+        will_be_active = "meshcore_usb" in sources or (gateway and auto)
+        if pin != mc_usb.serial_port or (will_be_active and not active):
+            _validate_meshcore_pin(_config, pin)
 
     with audit.timed_action(
         user=_claims.subject,
@@ -280,18 +333,16 @@ async def list_serial_ports(
     _claims: SessionClaims = Depends(require_admin),
 ):
     """Connected USB-serial devices for the Configuration port picker."""
-    from src.hal.usb_classifier import (
-        list_serial_ports_with_stable_paths,
-        serial_port_held_hint,
-    )
+    from src.hal.usb_classifier import serial_port_held_hint
 
-    ports = list_serial_ports_with_stable_paths()
+    ports = _serial_ports()
     return {
         "ports": [
             {
                 "device": p.device,
                 "stable_path": p.stable_path,
                 "by_id": p.by_id,
+                "by_id_ambiguous": p.by_id_ambiguous,
                 "by_path": p.by_path,
                 "description": p.description,
                 "vid": f"{p.vid:04x}" if p.vid is not None else None,

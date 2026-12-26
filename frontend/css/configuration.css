@@ -98,6 +98,20 @@
     letter-spacing: 0;
 }
 
+.cfg-mc-usb-picker {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    gap: 8px 12px;
+}
+
+.cfg-mc-usb-picker[hidden] { display: none; }
+.cfg-mc-usb-picker .cfg-field { flex: 1 1 18rem; min-width: 0; }
+.cfg-mc-usb-picker select { width: 100%; min-width: 0; text-overflow: ellipsis; }
+.cfg-mc-usb-picker .cfg-field__hint { flex-basis: 100%; margin: 0; overflow-wrap: anywhere; }
+[data-mc-usb-form] .cfg-field__input { min-width: 0; }
+.cfg-mc-usb-picker .cfg-field__hint:empty { display: none; }
+
 .cfg-field__resolved {
     display: block;
     font-size: 12px;

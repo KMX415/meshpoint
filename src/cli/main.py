@@ -95,7 +95,7 @@ def main() -> None:
     )
     mc.add_argument(
         "--port",
-        help="Serial port override (auto-detected if omitted)",
+        help="Serial port override (defaults to the saved USB ID or socket, then auto-detection)",
     )
 
     sub.add_parser(
