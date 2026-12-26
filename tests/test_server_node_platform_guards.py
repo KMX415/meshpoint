@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 
 from src.api.server import (
     _bootstrap_pki,
+    _build_nodeinfo_broadcaster,
     _build_position_broadcaster,
     _build_telemetry_broadcaster,
     _hydrate_public_keys,
@@ -28,6 +29,32 @@ def _gateway_config() -> AppConfig:
 
 
 class TestNodePlatformMeshParticipantGuards(unittest.TestCase):
+    def test_daemon_owns_scheduled_nodeinfo_even_with_tx_enabled(self):
+        tx = MagicMock(meshtastic_enabled=True)
+        for board in ("", "pimesh-v1", "pimesh-v2"):
+            with self.subTest(board=board):
+                config = _node_config()
+                config.device.radio_hat = board
+                config.transmit.enabled = True
+                config.transmit.nodeinfo.interval_minutes = 15
+                self.assertIsNone(_build_nodeinfo_broadcaster(config, tx))
+        self.assertIsNotNone(_build_nodeinfo_broadcaster(_gateway_config(), tx))
+
+    def test_unchecked_remote_pull_cannot_bypass_wismesh_update_guard(self):
+        import asyncio
+        from src.api.upstream_client import UpstreamClient
+
+        request = {"command_id": "update", "action": "apply_update", "confirm": True}
+        with patch("src.api.upstream_client.execute_apply_update", return_value={}) as update:
+            guarded = UpstreamClient._build_command_handler(wismesh=True)
+            result = asyncio.run(guarded.handle(request))
+            self.assertEqual(result["status"], "error")
+            self.assertIn("dashboard", result["data"]["error"])
+            update.assert_not_called()
+            ordinary = UpstreamClient._build_command_handler()
+            self.assertEqual(asyncio.run(ordinary.handle(request))["status"], "success")
+            update.assert_called_once_with({})
+
     def test_bootstrap_pki_skipped_on_node(self):
         coord = MagicMock()
         coord._crypto = MagicMock()

@@ -71,12 +71,22 @@ while [[ $# -gt 0 ]]; do
 done
 
 _detect_install_platform() {
-    if [[ "$PLATFORM" != "auto" ]]; then
-        echo "$PLATFORM"
+    # An existing installation may have no readable HAT EEPROM. Use the same
+    # saved platform checks as the dashboard before any package or HAL work.
+    if [[ -f "${MESHPOINT_DIR}/config/local.yaml" || -L "${MESHPOINT_DIR}/config/local.yaml" ]]; then
+        "${MESHPOINT_DIR}/venv/bin/python" -I -B "${SCRIPT_DIR}/scripts/upgrade_platform.py" --platform "$PLATFORM"
         return
     fi
-    if [ -f /etc/meshpoint/pimesh.json ]; then
+    if [[ -f /etc/meshpoint/pimesh.json ]]; then
+        if [[ "$PLATFORM" != auto && "$PLATFORM" != pimesh ]]; then
+            echo "Existing PiMesh provisioning conflicts with --platform $PLATFORM" >&2
+            return 1
+        fi
         echo "pimesh"
+        return
+    fi
+    if [[ "$PLATFORM" != "auto" ]]; then
+        echo "$PLATFORM"
         return
     fi
     if [ -f /proc/device-tree/hat/product ]; then
@@ -112,10 +122,8 @@ INSTALL_VERSION="$(
 )"
 
 # ── Upgrade fast path: refresh venv before apt/HAL work ───────────────
-# Dashboard apply stops the service, then runs this script. Git has
-# already checked out the new tree, so install requirements first so
-# a slow or interrupted HAL section cannot leave the service missing
-# new Python deps (e.g. cryptography on v0.7.6).
+# For full SSH upgrades, refresh dependencies before a potentially slow HAL
+# build. Dashboard upgrades use apply_finish.sh instead.
 
 _upgrade_refresh_python_deps() {
     local req="${MESHPOINT_DIR}/requirements.txt"
@@ -136,9 +144,8 @@ fi
 
 # ── 1. System packages ─────────────────────────────────────────────
 
-# Dashboard Apply runs install.sh on every pull. Heal interrupted dpkg
-# before apt (common after a prior apply killed mid-upgrade) and skip
-# full dist-upgrade on existing installs to keep applies fast and reliable.
+# Heal interrupted dpkg before apt and skip the full package upgrade on
+# existing installations.
 if [ "$IS_UPGRADE" = "1" ]; then
     info "Checking for interrupted dpkg state..."
     dpkg --configure -a
@@ -505,6 +512,8 @@ info "Installing Meshpoint to ${MESHPOINT_DIR}..."
 mkdir -p "$MESHPOINT_DIR"
 
 rsync -a --exclude='venv' \
+         --exclude='/config/local.yaml' \
+         --exclude='/config/.wismesh-meshtastic-pending' \
          --exclude='.git' \
          --exclude='__pycache__' \
          --exclude='cdk.out' \
@@ -608,6 +617,16 @@ systemctl restart systemd-journald 2>/dev/null || warn "Could not restart journa
 
 # ── 10. Install systemd service ────────────────────────────────────
 
+# PiMesh creates local.yaml during first-time provisioning. Remember whether
+# the service was already activated before running the platform installer.
+SERVICE_READY=0
+if [[ -f "${MESHPOINT_DIR}/config/local.yaml" ]]; then
+    # Repair the loaded unit before any component may stop Meshpoint.
+    "${MESHPOINT_DIR}/venv/bin/python" -I -B "${MESHPOINT_DIR}/scripts/upgrade_platform.py" \
+        --platform "$INSTALL_PLATFORM" --activate
+    SERVICE_READY=1
+fi
+
 if [ "$INSTALL_PLATFORM" = "pimesh" ]; then
     SERVICE_FILE="scripts/meshpoint-pimesh.service"
     bash "${SCRIPT_DIR}/scripts/install_pimesh.sh"
@@ -620,8 +639,10 @@ else
 fi
 
 info "Installing systemd service..."
-cp "${MESHPOINT_DIR}/${SERVICE_FILE}" /etc/systemd/system/meshpoint.service
-systemctl daemon-reload
+if [[ "$SERVICE_READY" = 0 ]]; then
+    cp "${MESHPOINT_DIR}/${SERVICE_FILE}" /etc/systemd/system/meshpoint.service
+    systemctl daemon-reload
+fi
 systemctl enable meshpoint
 chown -R meshpoint:meshpoint "${MESHPOINT_DIR}/config" "${MESHPOINT_DIR}/data"
 info "Service enabled (will start after 'meshpoint setup')"
