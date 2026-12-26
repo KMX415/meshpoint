@@ -8,6 +8,7 @@ from typing import Any, Optional
 from src.decode.crypto_service import CryptoService
 from src.decode.pki_crypto import PKC_OVERHEAD
 from src.decode.portnum_handlers import (
+    PORTNUM_PRIVATE_APP,
     PORTNUM_ROUTING, PORTNUM_TELEMETRY, PORTNUM_TEXT, PORTNUM_TRACEROUTE,
     dispatch_portnum,
 )
@@ -143,14 +144,24 @@ class MeshtasticDecoder:
 
         matched_channel_index: Optional[int] = None
         channel_unverified = False
+        private_app_slot_verified = False
         if not decrypted and pre_decoded is None and encrypted_payload:
             match = self._select_channel(header, encrypted_payload)
             if match is not None:
-                matched_channel_index, channel_unverified, result, plaintext = match
+                matched_channel_index, slot_unverified, result, plaintext = match
                 decoded_payload, packet_type, raw_app_payload, request_id = result
                 decrypted = True
+                private_app_slot_verified = (
+                    not slot_unverified and decoded_payload.get("portnum") == PORTNUM_PRIVATE_APP
+                )
+                channel_unverified = slot_unverified or packet_type == PacketType.UNKNOWN
                 if not channel_unverified:
                     ok_to_mqtt = read_ok_to_mqtt(plaintext)
+
+        if decoded_payload and decoded_payload.get("portnum") == PORTNUM_PRIVATE_APP:
+            # Also applies to stick-decoded and PKI frames, which have no slot proof.
+            channel_unverified = True
+            ok_to_mqtt = None
 
         if not decrypted and encrypted_payload:
             packet_type = PacketType.ENCRYPTED
@@ -183,6 +194,7 @@ class MeshtasticDecoder:
             decrypted=decrypted,
             matched_channel_index=matched_channel_index,
             channel_unverified=channel_unverified,
+            private_app_slot_verified=private_app_slot_verified,
             remote_channel_name=remote_channel_name,
             signal=signal,
             timestamp=datetime.now(timezone.utc),
@@ -216,12 +228,8 @@ class MeshtasticDecoder:
                 return None
             # Zero has special PKI / primary-channel meaning downstream.
             # Never let a PSK match there authorize publishing or a reply.
-            unverified = (
-                header["channel_hash"] == 0
-                or hints != [index]
-                or result[1] == PacketType.UNKNOWN
-            )
-            match = (index, unverified, result, plaintext)
+            slot_unverified = header["channel_hash"] == 0 or hints != [index]
+            match = (index, slot_unverified, result, plaintext)
         return match
 
     def decode_from_api_packet(
@@ -272,7 +280,11 @@ class MeshtasticDecoder:
         raw_app_payload: Optional[bytes] = None
         request_id = int(decoded.get("requestId", decoded.get("request_id", 0)) or 0)
 
-        if inner:
+        if portnum == PORTNUM_PRIVATE_APP:
+            # A Phone API slot is not native capture evidence. Never fall back
+            # to concurrent API fields such as text or position for this port.
+            decoded_payload, packet_type = dispatch_portnum(portnum, inner)
+        elif inner:
             decoded_payload, packet_type, raw_app_payload, inner_request_id = (
                 self._decode_payload(_build_data_bytes(portnum, inner))
             )
@@ -306,7 +318,9 @@ class MeshtasticDecoder:
             decoded_payload=decoded_payload,
             encrypted_payload=None,
             raw_app_payload=raw_app_payload,
-            ok_to_mqtt=ok_to_mqtt_from_bitfield(decoded.get("bitfield")),
+            channel_unverified=portnum == PORTNUM_PRIVATE_APP,
+            ok_to_mqtt=(None if portnum == PORTNUM_PRIVATE_APP else
+                        ok_to_mqtt_from_bitfield(decoded.get("bitfield"))),
             raw_radio_packet=None,
             decrypted=True,
             signal=signal,
@@ -432,14 +446,9 @@ class MeshtasticDecoder:
                 decoded["want_response"] = bool(data_msg.want_response)
             return decoded, packet_type, bytes(inner) if inner else None, request_id
         except ImportError:
-            if strict:
-                return None, PacketType.UNKNOWN, None, 0
-            return (
-                {"raw_hex": payload.hex(), "size": len(payload)},
-                PacketType.UNKNOWN,
-                None,
-                0,
-            )
+            # Without the protobuf parser we cannot exclude PRIVATE_APP. Never
+            # expose unclassified decrypted bytes through a raw_hex fallback.
+            return None, PacketType.UNKNOWN, None, 0
         except Exception:
             logger.debug("Data protobuf parse failed", exc_info=True)
             return None, PacketType.UNKNOWN, None, 0
@@ -499,6 +508,8 @@ def _portnum_from_decoded(decoded: dict[str, Any]) -> int:
     if isinstance(raw, int):
         return raw
     if isinstance(raw, str):
+        if raw in ("PRIVATE_APP", "256"):
+            return PORTNUM_PRIVATE_APP
         try:
             from meshtastic.protobuf import portnums_pb2
 

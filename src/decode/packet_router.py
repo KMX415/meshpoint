@@ -6,6 +6,7 @@ from typing import Optional
 from src.decode.crypto_service import CryptoService
 from src.decode.meshtastic_decoder import MeshtasticDecoder
 from src.decode.meshcore_decoder import MeshcoreDecoder
+from src.decode.portnum_handlers import is_private_app
 from src.models.packet import Packet, Protocol
 from src.models.signal import SignalMetrics
 
@@ -46,7 +47,7 @@ class PacketRouter:
             packet = self._meshtastic.decode(
                 raw_bytes, signal, pre_decoded=pre_decoded
             )
-            if packet:
+            if packet and not is_private_app(packet):
                 logger.info(
                     "Meshtastic packet (hint) type=%s src=%s decrypted=%s",
                     packet.packet_type.value, packet.source_id, packet.decrypted,
@@ -65,6 +66,8 @@ class PacketRouter:
         packet = self._meshtastic.decode(
             raw_bytes, signal, pre_decoded=pre_decoded
         )
+        if packet and is_private_app(packet):
+            return packet
         if packet and packet.decrypted:
             logger.info(
                 "Decoded %s packet (type=%s, src=%s)",
@@ -96,7 +99,7 @@ class PacketRouter:
         signal: Optional[SignalMetrics] = None,
     ) -> Optional[Packet]:
         packet_obj = self._meshtastic.decode_from_api_packet(packet, signal)
-        if packet_obj:
+        if packet_obj and not is_private_app(packet_obj):
             logger.info(
                 "Meshtastic packet (api) type=%s src=%s decrypted=%s",
                 packet_obj.packet_type.value,
