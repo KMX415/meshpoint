@@ -92,6 +92,11 @@ class DutyCycleTracker:
     def max_duty_percent(self) -> float:
         return self._max_duty_percent
 
+    @max_duty_percent.setter
+    def max_duty_percent(self, value: float) -> None:
+        """Apply a validated limit without changing the rolling airtime history."""
+        self._max_duty_percent = value
+
     def check_budget(self, airtime_ms: int) -> bool:
         """Return True if there is enough duty cycle budget for this TX."""
         self._prune_expired()

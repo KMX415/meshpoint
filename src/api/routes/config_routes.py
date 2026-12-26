@@ -478,45 +478,52 @@ async def update_transmit(
     relay = _config.relay
     restart_needed = False
 
+    # The dashboard submits the full card even when only the duty limit changed.
     if req.enabled is not None:
-        tx.enabled = req.enabled
         updates["enabled"] = req.enabled
-        restart_needed = True
+        restart_needed = req.enabled != tx.enabled
     if req.tx_power_dbm is not None:
         if not 0 <= req.tx_power_dbm <= 30:
             raise HTTPException(400, "TX power must be 0-30 dBm")
-        tx.tx_power_dbm = req.tx_power_dbm
         updates["tx_power_dbm"] = req.tx_power_dbm
     if req.max_duty_cycle_percent is not None:
         if not 0.1 <= req.max_duty_cycle_percent <= 100:
             raise HTTPException(400, "Duty cycle must be 0.1-100%")
-        tx.max_duty_cycle_percent = req.max_duty_cycle_percent
         updates["max_duty_cycle_percent"] = req.max_duty_cycle_percent
     if req.hop_limit is not None:
         if not 0 <= req.hop_limit <= 7:
             raise HTTPException(400, "Hop limit must be 0-7")
-        tx.hop_limit = req.hop_limit
         updates["hop_limit"] = req.hop_limit
 
     if req.relay is not None:
         if req.relay.enabled is not None:
-            relay.enabled = req.relay.enabled
             relay_updates["enabled"] = req.relay.enabled
-            restart_needed = True
         if req.relay.max_relay_per_minute is not None:
             if not 0 <= req.relay.max_relay_per_minute <= 600:
                 raise HTTPException(400, "Relay rate must be 0-600 per minute")
-            relay.max_relay_per_minute = req.relay.max_relay_per_minute
             relay_updates["max_relay_per_minute"] = req.relay.max_relay_per_minute
-            restart_needed = True
+        restart_needed = restart_needed or any(
+            getattr(relay, field) != value for field, value in relay_updates.items()
+        )
 
     try:
-        if updates:
+        if updates and relay_updates:
+            save_section_to_yaml("transmit", updates, also_merge={"relay": relay_updates})
+        elif updates:
             save_section_to_yaml("transmit", updates)
-        if relay_updates:
+        elif relay_updates:
             save_section_to_yaml("relay", relay_updates)
     except PermissionError as exc:
         raise HTTPException(403, str(exc))
+
+    # Publish the validated settings only after the whole form has been saved.
+    for field, value in updates.items():
+        setattr(tx, field, value)
+    for field, value in relay_updates.items():
+        setattr(relay, field, value)
+    duty = getattr(_tx_service, "_duty", None)
+    if duty is not None and req.max_duty_cycle_percent is not None:
+        duty.max_duty_percent = req.max_duty_cycle_percent
 
     response_updates = dict(updates)
     if relay_updates:
