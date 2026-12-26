@@ -11,6 +11,7 @@ import logging
 import sys
 import subprocess
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,6 +19,7 @@ from fastapi import APIRouter, Depends
 from src.api.auth.dependencies import require_auth
 from src.plugins.manifest import PluginManifest, parse_manifest
 from src.plugins.dependencies import dependency_report
+from src.plugins.private_state import plugin_state
 
 logger = logging.getLogger(__name__)
 SUPPORTED_CAPABILITIES = frozenset({"routes", "service", "sidebar", "hook", "listener", "topbar"})
@@ -31,6 +33,21 @@ class Registration:
         self.routers = []
         self.services = []
         self.listeners = []
+
+    @cached_property
+    def _private_state(self) -> tuple[Path, str]:
+        # Legacy apps never need host provisioning. Take one snapshot per load.
+        return plugin_state(self.manifest.name)
+
+    @property
+    def private_state_dir(self) -> Path:
+        """Persistent plugin directory excluded from backups and restore."""
+        return self._private_state[0]
+
+    @property
+    def restore_generation(self) -> str:
+        """Opaque installation generation to bind to the plugin's local state."""
+        return self._private_state[1]
 
     def add_listener(self, name, build, wire=None):
         """Register an idle receiver. build must not start or open hardware.

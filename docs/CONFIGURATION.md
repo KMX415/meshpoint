@@ -67,6 +67,14 @@ Reticulum identity material as trusted, private archives.
 
 **Restore** replaces `config/local.yaml` and resets the live `data/` tree to match the archive. Anything that happened on the Pi after that backup (including **Clear database**) is discarded. Upload staging folders (`data/restore-incoming/`) and prior `data/pre-restore-stash-*` folders are left untouched.
 
+**Private plugin state** stays on the device. Meshpoint excludes it from
+downloads and the local recovery copy. Data file symlinks are skipped, and
+hard-linked private files block backup and restore. A restore that reaches
+the apply step changes the device's restore marker, even if it is interrupted
+or a plugin is disabled. Affected plugins may require a new identity and
+re-pairing. A backup cannot transfer these identities to a new SD card.
+See [private plugin state](PLUGINS.md#private-plugin-state-and-restore-detection).
+
 **Fresh SD or wiped install (typical user flow):**
 
 1. Install Meshpoint (`git clone` + `scripts/install.sh` on the new card).

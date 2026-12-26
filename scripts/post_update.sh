@@ -10,6 +10,9 @@ info() { echo "[post_update] $*"; }
 
 CHANGED=0
 
+# Preserve the generation across ordinary dashboard updates and retries.
+/usr/bin/python3 -I -B "${MESHPOINT_DIR}/src/plugins/private_state.py" ensure
+
 # ── 1. Sudoers rule ─────────────────────────────────────────────────
 SUDOERS_SRC="${MESHPOINT_DIR}/config/sudoers-meshpoint"
 SUDOERS_DST="/etc/sudoers.d/meshpoint"

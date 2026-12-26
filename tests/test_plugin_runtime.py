@@ -3,6 +3,7 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from src.config import AppConfig
@@ -50,6 +51,48 @@ class TestPluginRuntime(unittest.IsolatedAsyncioTestCase):
         self.plugin("disabled", 'raise AssertionError("must not import")', enabled=False)
         _, runtime = self.build()
         self.assertEqual(runtime.states["disabled"].status, "installed")
+
+    async def test_disabled_plugin_observes_restore_on_next_registration(self):
+        # The host reports the generation. Only this fixture plugin decides
+        # whether its previous state can be used with it.
+        self.plugin("optional", """def register(reg):
+    identity = reg.private_state_dir / 'identity'
+    reg.locked = identity.exists() and identity.read_text() != reg.restore_generation
+""")
+        private = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        identity = private / "identity"
+        self.config.plugins["optional"].update(private_state_dir="data", restore_generation="old")
+        with patch("src.plugins.runtime.plugin_state", return_value=(private, "first")) as get_state:
+            _, runtime = self.build()
+            reg = runtime.states["optional"].registration
+            self.assertFalse(reg.locked)
+            identity.write_text(reg.restore_generation)
+            self.assertFalse(self.build()[1].states["optional"].registration.locked)
+            self.config.plugins["optional"]["enabled"] = False
+            get_state.reset_mock()
+            get_state.return_value = (private, "second")
+            self.assertIsNone(self.build()[1].states["optional"].registration)
+            get_state.assert_not_called()
+            self.config.plugins["optional"]["enabled"] = True
+            _, restarted = self.build()
+            current = restarted.states["optional"].registration
+            self.assertTrue(current.locked)
+            self.assertEqual(current.restore_generation, "second")
+            self.assertEqual(identity.read_text(), "first")
+            get_state.assert_called_once_with("optional")
+
+    async def test_unavailable_storage_only_blocks_plugins_that_request_it(self):
+        self.plugin("needs-state", "def register(reg): reg.private_state_dir")
+        self.plugin("ordinary", "def register(reg): pass")
+        with patch("src.plugins.runtime.plugin_state", side_effect=PermissionError("fixture-secret")):
+            with self.assertLogs("src.plugins.runtime", level="WARNING") as messages:
+                app, runtime = self.build()
+        state = runtime.states["needs-state"]
+        self.assertEqual(state.status, "failed")
+        self.assertIsNone(state.registration)
+        self.assertNotIn("fixture-secret", state.error + str(messages.output))
+        self.assertEqual(runtime.states["ordinary"].status, "loaded")
+        self.assertEqual(TestClient(app).get("/api/core").status_code, 200)
 
     async def test_dependency_loads_before_alphabetically_earlier_consumer(self):
         self.plugin("aa-page", 'def register(reg): pass', requires="zz-service")

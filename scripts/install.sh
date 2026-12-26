@@ -565,6 +565,9 @@ if ! id -u meshpoint &>/dev/null; then
     useradd --system --no-create-home --shell /usr/sbin/nologin meshpoint
 fi
 
+# Provision private plugin state outside the installation and restore trees.
+/usr/bin/python3 -I -B "${MESHPOINT_DIR}/src/plugins/private_state.py" ensure
+
 # Grant access to SPI, UART, GPIO, and I2C
 usermod -a -G spi,gpio,dialout,i2c meshpoint 2>/dev/null || true
 

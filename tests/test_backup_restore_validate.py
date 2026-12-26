@@ -8,6 +8,7 @@ import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from src.backup.manifest import FORMAT_VERSION, BackupFileEntry, BackupManifest
 from src.backup.restore_service import BackupRestoreService, RestoreValidationError
@@ -73,6 +74,25 @@ class TestBackupRestoreValidate(unittest.TestCase):
         )
         restored = self.service.validate_archive_bytes(payload)
         self.assertEqual(restored.device_id, "abc")
+
+    def test_validation_and_staging_never_rotate_or_overwrite_private_state(self) -> None:
+        private = Path(self.tmp.name) / "private"
+        private.mkdir()
+        marker = private / "restore-generation"
+        marker.write_text("original")
+        payload = _build_archive(
+            manifest=self._valid_manifest(),
+            files={"config/local.yaml": b"device:\n  device_id: abc\n"},
+        )
+        with patch("src.plugins.private_state.PRIVATE_ROOT", private):
+            first = self.service.save_validated_upload(payload)
+            second = self.service.save_validated_upload(payload)
+            self.assertNotEqual(first, second)
+            self.assertEqual(first.read_bytes(), payload)
+            with self.assertRaisesRegex(ValueError, "private plugin storage"):
+                BackupRestoreService(data_dir=private).save_validated_upload(payload)
+        self.assertEqual(list(private.iterdir()), [marker])
+        self.assertEqual(marker.read_text(), "original")
 
     def test_rejects_bad_checksum(self) -> None:
         manifest = self._valid_manifest()

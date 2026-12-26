@@ -19,6 +19,7 @@ from src.backup.paths import (
     resolve_local_config_path,
     resolve_meshpoint_root,
 )
+from src.plugins.private_state import require_backup_path, require_unlinked_state
 from src.version import __version__
 
 logger = logging.getLogger(__name__)
@@ -57,6 +58,7 @@ class BackupArchiveBuilder:
         self._device_name = device_name
 
     def build(self) -> BackupBuildResult:
+        require_unlinked_state()
         created_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         short_id = (self._device_id or "unknown")[:8]
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -86,12 +88,10 @@ class BackupArchiveBuilder:
             manifest_path = bundle_dir / "manifest.json"
             manifest_path.write_text(manifest.to_json(), encoding="utf-8")
 
-            archive_path = Path(
-                tempfile.mkstemp(
-                    prefix=f"{bundle_name}-",
-                    suffix=".tar.gz",
-                )[1],
-            )
+            with tempfile.NamedTemporaryFile(
+                prefix=f"{bundle_name}-", suffix=".tar.gz", delete=False,
+            ) as archive:
+                archive_path = Path(archive.name)
             with tarfile.open(archive_path, "w:gz") as tar:
                 tar.add(bundle_dir, arcname=bundle_name)
 
@@ -108,6 +108,7 @@ class BackupArchiveBuilder:
         bundle_dir: Path,
         entries: list[BackupFileEntry],
     ) -> int:
+        require_backup_path(self._local_config)
         if not self._local_config.is_file():
             raise FileNotFoundError(
                 f"local config not found: {self._local_config}",
@@ -130,6 +131,7 @@ class BackupArchiveBuilder:
         total = 0
         db_name = self._database_path.name
         db_path = self._data_dir / db_name
+        require_backup_path(db_path)
 
         for path in sorted(iter_included_data_files(self._data_dir)):
             rel_parts = path.relative_to(self._data_dir).parts
