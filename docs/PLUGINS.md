@@ -112,6 +112,39 @@ Use `[deps].executables` for command availability checks and `[deps].apt` to des
 Receiver packages and page registries are adapted from Einstein PD2EMC's `javastraat/meshpoint` work at `b18d6742de6c4cf7fb2e743c690400bea5790a9f`. Source attribution is retained for the eventual port commits.
 
 
+### Private plugin state and restore detection
+
+In `register(reg)`, an app that needs device-local state can read two properties.
+
+- `reg.private_state_dir` is a writable `Path` for the manifest name under
+  `/var/lib/meshpoint-private/plugins/`. Meshpoint creates the directory with
+  mode `0700` on first access. It survives updates, disablement, removal and
+  reinstallation under the same name. Keep sensitive files here with mode
+  `0600`. Never hard-link them or copy them into configuration, logs or data.
+- `reg.restore_generation` is an opaque string shared by the installation.
+  Save it with the private state and compare it before using that state.
+  It stays stable across restarts and upgrades. Each restore commits a new
+  random value before applying any live files. An interrupted apply counts,
+  even if the app was disabled. Validation and upload alone have no effect.
+
+For example, an app with replay protection should keep the identity, counters
+and generation together. If the recorded generation differs, or an existing
+identity lacks trustworthy counters, block incoming and outgoing sessions
+until an administrator creates a fresh identity and re-pairs. Never mark an
+old identity current just by replacing its generation. Public contacts can
+remain in ordinary backups but need their trust re-established. The plugin
+owns this policy and its file format.
+
+The Linux installer and dashboard updater provision the root-owned marker.
+After a source-only update, run the installer before using this feature.
+If the host cannot provide safe storage, accessing either property raises
+and registration can fail without affecting unrelated plugins. Older hosts
+lack these properties. Keep sensitive features disabled on those hosts.
+
+All enabled plugins share the Meshpoint account. This separation protects
+against routine backup and restore, without isolating mutually untrusted
+code. Restoring an entire disk image rolls back the marker too.
+
 ## Receiver regions and local channels
 
 Radio starts with manual tuning. The Netherlands preset library is optional,

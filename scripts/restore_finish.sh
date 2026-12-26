@@ -46,6 +46,12 @@ if [[ -z "$ARCHIVE_PATH" || ! -f "$ARCHIVE_PATH" ]]; then
     exit 1
 fi
 
+# The detached worker outlives the API. Only one worker may stop, apply
+# and restart, including on retries after an interrupted restore.
+exec 9> /run/meshpoint-restore.lock
+flock -n 9 || { log "another restore is in progress"; exit 1; }
+/usr/bin/python3 -I -B "${MESHPOINT_DIR}/src/plugins/private_state.py" check "${CONFIG_PATH}" "${MESHPOINT_DIR}/data"
+
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 STASH_DIR="${MESHPOINT_DIR}/data/pre-restore-stash-${STAMP}"
 EXTRACT_DIR="$(mktemp -d /tmp/meshpoint-restore-extract.XXXXXX)"
@@ -62,8 +68,14 @@ _on_error() {
 trap '_on_error ${LINENO}' ERR
 
 log "Stopping ${SERVICE}"
-/usr/bin/systemctl stop "${SERVICE}" || true
+/usr/bin/systemctl stop "${SERVICE}"
+[[ "$(/usr/bin/systemctl show --property=ActiveState --value "${SERVICE}")" == inactive ]]
 
+# Preserve the first recovery copy even if a retry lands in the same second.
+mkdir -p "${MESHPOINT_DIR}/data"
+if ! mkdir -m 700 "${STASH_DIR}" 2>/dev/null; then
+    STASH_DIR="$(mktemp -d "${STASH_DIR}-XXXXXX")"
+fi
 log "Stashing current state to ${STASH_DIR}"
 mkdir -p "${STASH_DIR}/config" "${STASH_DIR}/data"
 if [[ -f "${CONFIG_PATH}" ]]; then
@@ -88,6 +100,10 @@ if [[ -z "$BUNDLE_DIR" || ! -f "${BUNDLE_DIR}/manifest.json" ]]; then
     exit 1
 fi
 
+# Commit the new generation before the first live write, even with all
+# plugins disabled. Never roll it back during error recovery.
+/usr/bin/python3 -I -B "${MESHPOINT_DIR}/src/plugins/private_state.py" rotate "${CONFIG_PATH}" "${MESHPOINT_DIR}/data"
+
 log "Applying backup from ${BUNDLE_DIR}"
 mkdir -p "${MESHPOINT_DIR}/config" "${MESHPOINT_DIR}/data"
 if [[ -f "${BUNDLE_DIR}/config/local.yaml" ]]; then
@@ -99,6 +115,9 @@ if [[ -d "${BUNDLE_DIR}/data" ]]; then
     for entry in "${BUNDLE_DIR}/data"/*; do
         [[ -e "$entry" ]] || continue
         base="$(basename "$entry")"
+        if _should_skip_data_entry "$base"; then
+            continue
+        fi
         cp -a "$entry" "${MESHPOINT_DIR}/data/${base}"
         if [[ "$base" == *.db ]]; then
             rm -f "${MESHPOINT_DIR}/data/${base}-wal" \

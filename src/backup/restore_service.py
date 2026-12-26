@@ -20,6 +20,7 @@ from src.backup.paths import (
     restore_finish_script,
     restore_incoming_dir,
 )
+from src.plugins.private_state import require_backup_path
 
 logger = logging.getLogger(__name__)
 
@@ -140,12 +141,17 @@ class BackupRestoreService:
     ) -> Path:
         manifest = manifest or self.validate_archive_bytes(payload)
         incoming = restore_incoming_dir(self._data_dir)
+        require_backup_path(incoming, tree=True)
         incoming.mkdir(parents=True, exist_ok=True)
-        short_id = (manifest.device_id or "unknown")[:8]
+        short_id = re.sub(r"[^A-Za-z0-9_-]", "_", (manifest.device_id or "unknown")[:8])
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        dest = incoming / f"meshpoint-restore-{short_id}-{stamp}.tar.gz"
-        dest.write_bytes(payload)
-        return dest
+        # Do not overwrite a previous worker's upload or follow a pre-existing link.
+        with tempfile.NamedTemporaryFile(
+            dir=incoming, prefix=f"meshpoint-restore-{short_id}-{stamp}-",
+            suffix=".tar.gz", delete=False,
+        ) as upload:
+            upload.write(payload)
+            return Path(upload.name)
 
     def launch_restore(self, archive_path: Path) -> RestoreLaunchResult:
         launcher = launch_restore_finish_script(self._meshpoint_root)

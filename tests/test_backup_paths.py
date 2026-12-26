@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import pytest
 
-from src.backup.paths import iter_included_data_files
+from src.backup.paths import iter_included_data_files, resolve_data_dir
 from src.api.routes import backup_routes
 from src.config import AppConfig
 
@@ -36,6 +36,20 @@ def test_prunes_only_top_level_exclusions_and_estimate(tmp_path):
     assert data / "restore-incoming" not in visited
     assert data / "backup-staging" not in visited
     assert data / "pre-restore-stash-old" not in visited
+
+
+def test_private_state_cannot_overlap_configured_data(tmp_path):
+    private = tmp_path / "private"
+    private.mkdir()
+    with patch("src.plugins.private_state.PRIVATE_ROOT", private):
+        for data in (private, private / "one", tmp_path):
+            with pytest.raises(ValueError, match="private plugin storage"):
+                resolve_data_dir(str(data / "concentrator.db"))
+            with pytest.raises(ValueError, match="private plugin storage"):
+                list(iter_included_data_files(data))
+        assert resolve_data_dir(str(tmp_path / "data" / "concentrator.db")) == (
+            tmp_path / "data"
+        ).resolve()
 
 
 def test_broken_symlink_is_skipped(tmp_path):

@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 
 from src.config import _get_local_yaml_path
+from src.plugins.private_state import require_backup_path
 
 _EXCLUDED_DATA_DIR_PATTERN = re.compile(
     r"^(restore-incoming|backup-staging|pre-restore-stash-)"
@@ -22,12 +23,16 @@ def resolve_meshpoint_root() -> Path:
 
 def resolve_local_config_path() -> Path:
     """Resolved ``local.yaml`` path (honours ``CONCENTRATOR_CONFIG``)."""
-    return _get_local_yaml_path()
+    path = _get_local_yaml_path()
+    require_backup_path(path)
+    return path
 
 
 def resolve_data_dir(database_path: str) -> Path:
     """Parent directory of the SQLite database file."""
-    return Path(database_path).resolve().parent
+    data_dir = Path(database_path).resolve().parent
+    require_backup_path(data_dir, tree=True)
+    return data_dir
 
 
 def is_excluded_data_relative(relative_parts: tuple[str, ...]) -> bool:
@@ -40,6 +45,7 @@ def is_excluded_data_relative(relative_parts: tuple[str, ...]) -> bool:
 
 def iter_included_data_files(data_dir: Path):
     """Yield backup files without descending into excluded top-level trees."""
+    require_backup_path(data_dir, tree=True)
     for dirpath, dirnames, filenames in os.walk(data_dir):
         base = Path(dirpath)
         if base == data_dir:
@@ -50,7 +56,8 @@ def iter_included_data_files(data_dir: Path):
             # Preserve the old exclusion of top-level files as well as folders.
             if is_excluded_data_relative(path.relative_to(data_dir).parts):
                 continue
-            if path.is_file():
+            # os.walk skips directory links, but copy2 follows file links.
+            if not path.is_symlink() and path.is_file():
                 yield path
 
 
