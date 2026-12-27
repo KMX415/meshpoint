@@ -261,9 +261,59 @@ test('keyed broadcasts keep a stable sidebar title across senders and history re
     }
 });
 
+test('history and popups cannot reply on unavailable slots or fall back to the primary', async () => {
+    const { panel, ctx, send, element } = fixture();
+    const chat = panel._chat;
+    const saved = { protocol: 'meshtastic', is_broadcast: true, node_id: 'broadcast:meshtastic:1' };
+    const row = (channel, protocol = 'meshtastic') =>
+        ({ channel, protocol, node_id: 'broadcast:' + protocol + ':' + channel });
+    const channels = [row(0), row(2), row(1, 'meshcore')];
+    const sent = [];
+    ctx.fetch = async (url, opts) => {
+        if (opts?.method === 'POST') sent.push(JSON.parse(opts.body));
+        return { ok: true, json: async () => url.endsWith('/channels') ? channels.slice()
+            : url.endsWith('/send') ? { success: true } : [saved] };
+    };
+    panel._txStatus = { meshtastic: { enabled: true, node_id: 'local' } };
+    Object.assign(chat, {
+        _conversation: saved, _input: { value: 'draft' }, _sendBtn: {},
+        _headerName: {}, _headerSubtitle: {}, addOptimisticMessage: () => ({ id: 1 }), updateMessageStatus() {},
+    });
+    await panel._loadInitialConversations();
+    assert.equal(chat._input.disabled, true);
+    assert.equal(chat._sendBtn.disabled, true);
+    assert.match(chat._headerSubtitle.textContent, /History only/);
+    assert.equal(panel._contacts._conversations[0].node_id, saved.node_id);
+    chat._handleSend();
+    assert.equal(chat._input.value, 'draft');
+    await panel._onSendMessage('blocked', saved);
+    await panel._onSendMessage('blocked', { ...saved, node_id: 'broadcast:meshtastic:keyed:1:0x6e' });
+    panel._alerts.prefs.channelPopup = true;
+    panel._alerts.open = convo => { panel._activeConvo = convo; };
+    send({ node_id: saved.node_id });
+    element('message-popup[data-view]').onclick();
+    assert.equal(panel._activeConvo.node_id, saved.node_id);
+    await panel._onSendMessage('blocked', panel._activeConvo);
+    assert.equal(sent.length, 0);
+
+    // Stored summaries have no channel field. Resolve the actual slot from the ID.
+    await panel._onSendMessage('second', { ...saved, node_id: 'broadcast:meshtastic:2' });
+    channels.push({ ...row(1), name: 'Repaired' });
+    await panel._loadInitialConversations();
+    assert.equal(chat._input.disabled, false);
+    assert.equal(chat._input.value, 'draft');
+    assert.equal(chat._headerName.textContent, 'Repaired');
+    await panel._onSendMessage('repaired', saved);
+    assert.deepEqual(sent.map(req => req.channel), [2, 1]);
+    channels.pop();
+    await panel._loadInitialConversations();
+    assert.equal(chat._sendBtn.disabled, true);
+});
+
 test('keyed popup opens the same conversation and manual reply retains key slot and RF hash', async () => {
     const { panel, send, element, ctx } = fixture();
     const node_id = 'broadcast:meshtastic:keyed:2:0x6e';
+    panel._contacts._channels = [{ protocol: 'meshtastic', channel: 2, node_id: 'broadcast:meshtastic:2' }];
     const chat = panel._chat;
     panel._alerts.prefs.channelPopup = true;
     send({ node_id, node_name: 'Alice' });

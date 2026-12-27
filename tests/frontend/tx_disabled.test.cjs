@@ -88,6 +88,7 @@ test('serial DM support does not enable broadcasts, unknown protocols or unmappe
     panel._applyStatus(status(true,true));
     assert.equal(panel.canSend({...mt, protocol: 'other'}), false);
     assert.equal(panel.canSend({...mt, node_id: 'broadcast:meshtastic:unmapped:0xab'}), false);
+    panel._contacts = { _channels: [{ protocol: 'meshtastic', channel: 1, node_id: 'broadcast:meshtastic:1' }] };
     assert.ok(panel.canSend({...mt, node_id: 'broadcast:meshtastic:keyed:1:0xab'}));
 });
 

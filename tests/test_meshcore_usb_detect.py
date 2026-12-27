@@ -18,17 +18,24 @@ _CONNECTION = "src.capture.meshcore_serial.create_serial_connection"
 
 
 class TestProbeCleanup(unittest.IsolatedAsyncioTestCase):
+    event_type = MagicMock(ERROR="ERROR")
+
+    def self_info(self, key):
+        return SimpleNamespace(
+            type=self.event_type.SELF_INFO, payload={"public_key": key * 32},
+        )
+
     def setUp(self):
         self.client = SimpleNamespace(
             commands=SimpleNamespace(send_device_query=AsyncMock(
                 return_value=SimpleNamespace(type="OK"))),
-            connect=AsyncMock(return_value=SimpleNamespace(payload={"public_key": "aa"})),
+            connect=AsyncMock(return_value=self.self_info("aa")),
             disconnect=AsyncMock(),
             stop=lambda: None,
         )
         module = ModuleType("meshcore")
         module.MeshCore = lambda connection, **_: self.client
-        module.EventType = MagicMock(ERROR="ERROR")
+        module.EventType = self.event_type
         self.module = module
         self.modules = patch.dict(sys.modules, {"meshcore": module})
         self.modules.start()
@@ -122,15 +129,15 @@ class TestProbeCleanup(unittest.IsolatedAsyncioTestCase):
         keys = {"/dev/ttyACM0": "bb", "/dev/ttyACM1": "aa"}
 
         def connect_to(port, _baud, *, compatibility):
-            self.client.connect.return_value = SimpleNamespace(payload={"public_key": keys[port]})
+            self.client.connect.return_value = self.self_info(keys[port])
             return SimpleNamespace(disconnect=AsyncMock())
 
         self.factory.side_effect = connect_to
         with patch(
             "src.capture.meshcore_usb_detect.find_serial_candidates", return_value=sorted(keys),
         ):
-            self.assertEqual(await detect_meshcore_port(expected_key="aa"), "/dev/ttyACM1")
-            self.assertIsNone(await detect_meshcore_port(expected_key="cc"))
+            self.assertEqual(await detect_meshcore_port(expected_key="aa" * 32), "/dev/ttyACM1")
+            self.assertIsNone(await detect_meshcore_port(expected_key="cc" * 32))
             self.assertEqual(await detect_meshcore_port(), "/dev/ttyACM0")
 
     async def test_source_passes_its_settings_to_detection(self):
@@ -138,12 +145,12 @@ class TestProbeCleanup(unittest.IsolatedAsyncioTestCase):
             baud_rate=57600, serial_compatibility="library_default",
             exclude_ports=frozenset({"/dev/ttyUSB7"}),
         )
-        source._companion_key = "aa"
+        source._companion_key = "aa" * 32
         with patch(
             "src.capture.meshcore_usb_detect.find_serial_candidates", return_value=["/dev/ttyACM0"],
         ) as candidates:
             self.assertEqual(await source._resolve_port(), "/dev/ttyACM0")
-            source._companion_key = "bb"
+            source._companion_key = "bb" * 32
             self.assertIsNone(await source._resolve_port())
         candidates.assert_called_with(frozenset({"/dev/ttyUSB7"}))
         self.factory.assert_called_with(
@@ -154,7 +161,7 @@ class TestProbeCleanup(unittest.IsolatedAsyncioTestCase):
     async def test_connecting_remembers_the_companion(self):
         source = MeshcoreUsbCaptureSource()
         await source._connect("FAKE_PORT")
-        self.assertEqual(source._companion_key, "aa")
+        self.assertEqual(source._companion_key, "aa" * 32)
 
 
 class TestProbeLeavesNoTasks(unittest.IsolatedAsyncioTestCase):

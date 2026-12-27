@@ -3,11 +3,17 @@
 from __future__ import annotations
 
 import logging
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from src.platform_guards import is_node_platform
+
 logger = logging.getLogger(__name__)
+
+# Outside the restorable data tree. Only the fresh WisMesh installer creates it.
+_WISMESH_PENDING = Path("config/.wismesh-meshtastic-pending")
 
 # Meshpoint region keys -> meshtastic protobuf RegionCode names
 _MESHPOINT_TO_MT_REGION: dict[str, str] = {
@@ -32,6 +38,36 @@ class MeshtasticdSyncSettings:
     short_name: str = ""
     latitude: float | None = None
     longitude: float | None = None
+    wismesh_bootstrap: bool = False
+
+
+def _wismesh_setup_pending() -> bool:
+    try:
+        return (
+            not _WISMESH_PENDING.parent.is_symlink()
+            and stat.S_ISREG(_WISMESH_PENDING.lstat().st_mode)
+        )
+    except OSError:
+        return False
+
+
+def _claim_wismesh_bootstrap(node: Any) -> bool:
+    """Only a fresh installer can authorize seeding a blank local daemon."""
+    from meshtastic.protobuf import config_pb2
+
+    # A partial protobuf can report UNSET until the radio config has arrived.
+    if not _wismesh_setup_pending() or not node.localConfig.HasField("lora") or not node.channels:
+        return False
+    # The worker reuses its original settings on reconnect. Claim the marker
+    # before writing, even if the radio has already been configured manually.
+    try:
+        _WISMESH_PENDING.unlink()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        logger.warning("Could not consume WisMesh setup marker, leaving radio unchanged")
+        return False
+    return node.localConfig.lora.region == config_pb2.Config.LoRaConfig.UNSET
 
 
 def sync_meshtasticd_config(iface: Any, settings: MeshtasticdSyncSettings) -> None:
@@ -42,6 +78,8 @@ def sync_meshtasticd_config(iface: Any, settings: MeshtasticdSyncSettings) -> No
     node = getattr(iface, "localNode", None)
     if node is None:
         logger.warning("meshtasticd config sync skipped: no localNode on interface")
+        return
+    if settings.wismesh_bootstrap and not _claim_wismesh_bootstrap(node):
         return
 
     _sync_lora_region(node, settings.region)
@@ -154,8 +192,18 @@ def read_local_node_id_hex(iface: Any) -> str | None:
         return None
 
 
-def build_sync_settings_from_config(config: Any) -> MeshtasticdSyncSettings:
-    """Build sync settings from AppConfig."""
+def build_sync_settings_from_config(config: Any) -> MeshtasticdSyncSettings | None:
+    """Existing WisMesh nodes retain their daemon's own radio settings."""
+    pimesh = getattr(config.device, "radio_hat", "").startswith("pimesh-")
+    wismesh = is_node_platform(config) and not pimesh
+    if wismesh:
+        daemon = config.capture.meshtasticd
+        if (
+            daemon.host not in ("127.0.0.1", "::1", "localhost")
+            or daemon.port != 4403
+            or not _wismesh_setup_pending()
+        ):
+            return None
     meshtastic = getattr(config, "meshtastic", None)
     radio = getattr(config, "radio", None)
     channel_name = "LongFast"
@@ -167,7 +215,8 @@ def build_sync_settings_from_config(config: Any) -> MeshtasticdSyncSettings:
     return MeshtasticdSyncSettings(
         region=region,
         primary_channel_name=channel_name,
-        initialize_once=getattr(config.device, 'radio_hat', '').startswith('pimesh-'),
+        initialize_once=pimesh,
+        wismesh_bootstrap=wismesh,
         long_name=config.transmit.long_name,
         short_name=config.transmit.short_name,
         latitude=config.device.latitude,

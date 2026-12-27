@@ -10,11 +10,13 @@ from src.capture.capture_coordinator import CaptureCoordinator
 from src.config import AppConfig, MqttConfig
 from src.decode.crypto_service import CryptoService
 from src.decode.packet_router import PacketRouter
+from src.decode.portnum_handlers import is_private_app
 from src.hal.location import LocationSource, build_location_source
 from src.log_format import CYAN, DIM, GREEN, RESET
 from src.models.packet import Packet, Protocol, RawCapture
 from src.platform_guards import is_node_platform
 from src.radio.presets import MODEM_PRESETS, REGION_DEFAULTS, preset_from_params
+from src.radio.receive_policy import permits_packet_tx
 from src.relay.map_report import MapReportData
 from src.relay.meshtastic_transmitter import MeshtasticTransmitter
 from src.relay.mqtt_publisher import MqttPublisher
@@ -23,6 +25,7 @@ from src.storage.database import DatabaseManager
 from src.storage.node_repository import NodeRepository
 from src.storage.packet_repository import PacketRepository
 from src.storage.telemetry_repository import TelemetryRepository
+from src.transmit.private_app import private_app_slot
 
 logger = logging.getLogger(__name__)
 
@@ -107,6 +110,7 @@ class PipelineCoordinator:
         self._last_node_update: dict[str, Any] = {}
         self.nodeinfo_exchange_service = None
         self._on_packet_callbacks: list[Callable[[Packet], None]] = []
+        self.private_app_rx: Callable[[Packet], None] | None = None
         self._on_location_callbacks: list[
             Callable[[Optional[float], Optional[float], Optional[float]], None]
         ] = []
@@ -419,7 +423,6 @@ class PipelineCoordinator:
 
     async def _process_capture(self, raw: RawCapture) -> None:
         if raw.capture_source == "concentrator":
-            from src.radio.receive_policy import permits_packet_tx
             if not permits_packet_tx(raw):
                 # The shared decoder can learn node keys. Passive networks must not
                 # mutate that state, even before callbacks and exports are considered.
@@ -445,16 +448,47 @@ class PipelineCoordinator:
         packet.capture_source = raw.capture_source
         packet.receive_origin = raw.receive_origin
         if raw.capture_source == "concentrator":
-            from src.radio.receive_policy import permits_packet_tx
             if not permits_packet_tx(packet):
                 # Per-listener counters remain local to the capture source. Do not feed
                 # these observations into main-network node state, callbacks or exports.
                 return
+        if is_private_app(packet):
+            # Never let a missing, disabled or failed handler fall through to
+            # storage, general packet observers, upstream, or either broker.
+            local = self.local_meshtastic_id()
+            if local and packet.destination_id == local:
+                self._deliver_private_app(packet, raw, local)
+            elif local:
+                # Preserve the existing relay decision for nonlocal traffic.
+                packet.raw_app_payload = None
+                await self._relay.process_packet(packet)
+            return
         await self._store_packet(packet)
         self._notify_callbacks(packet)
         await self._relay.process_packet(packet)
         self._publish_mqtt(packet)
         self._record_stats(packet)
+
+    def _deliver_private_app(self, packet: Packet, raw: RawCapture, local: str) -> None:
+        # No await between native slot selection and dispatch. Serial and API
+        # packets can carry a stick-local slot or a reconstructed radio header.
+        callback = self.private_app_rx
+        if (callback is None or raw.capture_source != "concentrator"
+                or raw.pre_decoded is not None or raw.meshtastic_api_packet is not None
+                or packet.via_mqtt or not packet.decrypted or not packet.raw_app_payload
+                or not packet.private_app_slot_verified or packet.matched_channel_index is None
+                or self._normalize_node_id(packet.source_id) in (None, local)
+                or not permits_packet_tx(packet, self._config.radio)):
+            return
+        # The private hook additionally rejects keys aliased across named slots.
+        slot = private_app_slot(self._crypto, packet.matched_channel_index)
+        if slot is None or self._crypto.compute_channel_hash(*slot) != packet.channel_hash:
+            return
+        try:
+            callback(packet)
+        except Exception:
+            # Plugin exception text can contain private payloads.
+            logger.warning("Private application receiver failed")
 
     @staticmethod
     def _is_meshcore_usb_capture(source: str) -> bool:

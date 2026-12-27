@@ -14,13 +14,14 @@ import re
 import secrets
 import time
 from dataclasses import dataclass
-from typing import Optional
+from typing import Callable, Optional
 
 from src.models.meshtastic_hardware import HW_MODEL_PORTDUINO
 from src.models.packet import Protocol
 from src.transmit.duty_cycle import DutyCycleTracker
 from src.transmit.meshtastic_header import transmitter_marker
 from src.transmit.nodeinfo_exchange import NodeInfoExchanges
+from src.transmit.private_app import PrivateAppSubmission, private_app_slot
 from src.transmit.reply_hop_policy import MeshtasticReplyHopPolicy
 
 from src.radio.receive_policy import guarded_reply, permits_packet_tx, trigger_packet
@@ -201,6 +202,91 @@ class TxService:
             return SendResult(
                 success=False, error=f"Unknown protocol: {protocol}"
             )
+
+    def _private_app_radio(self):
+        """Identify a running native transmitter, without probing any hardware."""
+        from src.hal.concentrator_config import _REGION_BAND_LIMITS_HZ
+        from src.radio.additional_regions import validate_tx_power
+
+        radio = self._radio_config
+        if (not self.traceroute_enabled or self._config.enabled is not True
+                or getattr(self._wrapper, "_started", False) is not True
+                or self._duty is None or radio is None or self._duty.region != radio.region
+                or type(self._config.hop_limit) is not int or not 0 <= self._config.hop_limit <= 7):
+            return None
+        power = self._config.tx_power_dbm
+        try:
+            validate_tx_power(radio.region, power)
+            low, high = _REGION_BAND_LIMITS_HZ[radio.region]
+            center = int(radio.frequency_mhz * 1_000_000)
+            half = radio.bandwidth_khz * 500
+            if (not low + half <= center <= high - half or radio.sync_word != 0x2B
+                    or radio.bandwidth_khz not in (125, 250, 500)
+                    or radio.spreading_factor not in range(7, 13)
+                    or radio.coding_rate not in ("4/5", "4/6", "4/7", "4/8")
+                    or type(power) is not int or not 0 <= power <= 30):
+                return None
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return None
+        return (self._wrapper, self._wrapper._generation, self._duty, radio.region, center,
+                radio.bandwidth_khz, radio.spreading_factor, radio.coding_rate, power)
+
+    def private_app_budget_ms(self) -> int:
+        """Advisory snapshot only. Every send competes for the same live budget."""
+        return self._duty.remaining_budget_ms() if self._private_app_radio() else 0
+
+    async def send_private_app(
+        self, payload: bytes, dest: str | int, channel: int, hop_limit: int | None = None,
+        *, permitted: Callable[[], bool],
+    ) -> SendResult:
+        """Send one unicast application frame and await local native completion."""
+        def reject(error):
+            return SendResult(False, protocol="meshtastic", status="rejected", error=error)
+
+        radio = self._private_app_radio()
+        if not radio or permitted() is not True:
+            return reject("Native application TX unavailable")
+        if type(payload) is not bytes or not 1 <= len(payload) <= 200:
+            return reject("Expected 1-200 application bytes")
+        if isinstance(dest, str) and re.fullmatch(r"!?[0-9a-fA-F]{8}", dest):
+            dest = int(dest.lstrip("!"), 16)
+        if type(dest) is not int or not 0 < dest < BROADCAST_ADDR_MT or dest == self._source_node_id:
+            return reject("Invalid unicast destination")
+        limit = self._config.hop_limit
+        hops = limit if hop_limit is None else hop_limit
+        if type(hops) is not int or not 0 <= hops <= limit:
+            return reject("Invalid hop limit")
+        slot = private_app_slot(self._crypto, channel)
+        if slot is None:
+            return reject("Channel unavailable or ambiguous")
+        builder = self._get_builder()
+        if not builder:
+            return reject("Builder unavailable")
+        packet_id = self._next_packet_id()
+        frame = builder.build_private_app(
+            payload, dest, self._source_node_id, packet_id, channel_key=slot[1],
+            channel_hash=self._crypto.compute_channel_hash(*slot), hop_limit=hops,
+        )
+        if not frame or len(frame) > 255:
+            return reject("Private application frame unavailable")
+
+        def still_allowed():
+            return (permitted() is True and radio == self._private_app_radio()
+                    and self._config.hop_limit == limit
+                    and private_app_slot(self._crypto, channel) == slot)
+
+        submission = PrivateAppSubmission(still_allowed, self._duty)
+        # No estimate fallback. The HAL supplies the exact encoded frame's
+        # airtime under the transmit lock before submitting the packet.
+        code = await self._send_native(self._build_hal_packet(frame), 0, submission=submission)
+        if not submission.airtime_ms:
+            return reject(self._native_send_error(code) if code in (-2, -3, -4) else submission.error)
+        return SendResult(
+            success=code == 0, protocol="meshtastic", packet_id=f"{packet_id:08x}",
+            status="completed" if code == 0 else "uncertain",
+            error="" if code == 0 else "Transmission completion unknown",
+            timestamp=time.time(), airtime_ms=submission.airtime_ms,
+        )
 
     @property
     def nodeinfo_exchange_enabled(self) -> bool:
@@ -876,7 +962,9 @@ class TxService:
             return "Duty cycle limit reached"
         return f"Native transmission failed or did not complete (HAL code {code})"
 
-    async def _send_native(self, packet, airtime_ms: int, *, trigger=None) -> int:
+    async def _send_native(
+        self, packet, airtime_ms: int, *, trigger=None, submission: PrivateAppSubmission | None = None
+    ) -> int:
         trigger = trigger if trigger is not None else trigger_packet.get()
         async def transmit():
             async with self._native_tx_lock:
@@ -890,12 +978,17 @@ class TxService:
                         logger.warning("Native TX rejected: %s", exc)
                         return -4
                 # Recheck after queueing: another sender may consume the budget.
-                if self._duty and not self._duty.check_budget(airtime_ms):
+                if submission is not None:
+                    if submission.cancelled.is_set() or not submission.permitted():
+                        return -1
+                elif self._duty and not self._duty.check_budget(airtime_ms):
                     return -2
                 try:
                     def send_if_current():
                         if trigger is not None and not permits_packet_tx(trigger, self._radio_config):
                             return -3
+                        if submission is not None:
+                            return self._wrapper.send(packet, before_submit=submission)
                         return self._wrapper.send(packet)
                     code = await asyncio.to_thread(send_if_current)
                 except Exception:
@@ -903,7 +996,10 @@ class TxService:
                     code = -1
                 # Failed completion can still have occupied airtime. Reserve it
                 # conservatively; a retry must not reset the duty-cycle budget.
-                if self._duty and code != -3:
+                if submission is not None:
+                    if submission.airtime_ms:
+                        submission.duty.record_tx(submission.airtime_ms)
+                elif self._duty and code != -3:
                     self._duty.record_tx(airtime_ms)
                 return code
 
@@ -911,7 +1007,12 @@ class TxService:
         self._native_send_tasks.add(task)
         task.add_done_callback(self._native_send_tasks.discard)
         # HTTP cancellation must not release TX ownership or skip accounting.
-        return await asyncio.shield(task)
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            if submission is not None:
+                submission.cancelled.set()
+            raise
 
     async def _send_built_packet(
         self, packet_bytes: bytes, packet_id: int, *, label: str

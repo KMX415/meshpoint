@@ -16,10 +16,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from fastapi import APIRouter, Depends
-from src.api.auth.dependencies import require_auth
+from src.api.auth.dependencies import require_admin, require_auth
 from src.plugins.manifest import PluginManifest, parse_manifest
 from src.plugins.dependencies import dependency_report
 from src.plugins.private_state import plugin_state
+from src.plugins.private_app import PrivateApp, check_prefix
 
 logger = logging.getLogger(__name__)
 SUPPORTED_CAPABILITIES = frozenset({"routes", "service", "sidebar", "hook", "listener", "topbar"})
@@ -33,6 +34,18 @@ class Registration:
         self.routers = []
         self.services = []
         self.listeners = []
+        self.payload_handlers = {}
+        self._registered = False
+
+    def add_payload_handler(self, portnum, prefix, handler):
+        """Register a PRIVATE_APP receiver for this service's channel."""
+        from src.decode.portnum_handlers import PORTNUM_PRIVATE_APP
+
+        if (self._registered or "service" not in self.manifest.provides or type(portnum) is not int
+                or portnum != PORTNUM_PRIVATE_APP or not callable(handler)):
+            raise ValueError("Expected a PRIVATE_APP service handler")
+        check_prefix(prefix, self.payload_handlers)
+        self.payload_handlers[prefix] = handler
 
     @cached_property
     def _private_state(self) -> tuple[Path, str]:
@@ -89,6 +102,8 @@ class PluginRuntime:
         self.live = []
         self.mutation_lock = asyncio.Lock()
         self.load_order = []
+        self._private_apps = {}
+        self._pipeline = None
 
     def dependency(self, state):
         """Resolve a requires name or legacy hook route without importing code."""
@@ -199,6 +214,16 @@ class PluginRuntime:
                 registration = Registration(manifest, conf)
                 registration.radio_region = self.config.radio.region
                 module.register(registration)
+                registration._registered = True
+                if registration.payload_handlers:
+                    channel = conf.get("channel", 0)
+                    if type(channel) is not int or not 0 <= channel <= 7 or not registration.services:
+                        raise ValueError("A private application needs a service and channel index")
+                    for other in self.states.values():
+                        reg = other.registration
+                        if reg and reg.config.get("channel", 0) == channel:
+                            for prefix in registration.payload_handlers:
+                                check_prefix(prefix, reg.payload_handlers)
                 staged = APIRouter()
                 staged_keys = set()
                 for router in registration.routers:
@@ -210,7 +235,8 @@ class PluginRuntime:
                             if key in occupied or key in staged_keys:
                                 raise ValueError("Plugin route conflicts with an existing route")
                             staged_keys.add(key)
-                    staged.include_router(router, dependencies=[Depends(require_auth)])
+                    auth = require_admin if registration.payload_handlers else require_auth
+                    staged.include_router(router, dependencies=[Depends(auth)])
                 app.include_router(staged)
                 occupied.update(staged_keys)
                 state.registration = registration
@@ -223,9 +249,7 @@ class PluginRuntime:
                         sys.modules.pop(key, None)
                 logger.warning("Plugin %s failed to register (%s)", state.name, type(exc).__name__)
 
-    async def start(self, pipeline, ws_manager):
-        context = SimpleNamespace(pipeline=pipeline, ws_manager=ws_manager, config=self.config,
-                                  plugin_lock=self.mutation_lock)
+    async def start(self, pipeline, ws_manager, *, tx_service=None):
         for state in self.load_order:
             if state.registration is None:
                 continue
@@ -249,6 +273,17 @@ class PluginRuntime:
                         if listener is not None:
                             await self._stop(listener)
                     logger.warning("Plugin listener %s failed (%s)", name, type(exc).__name__)
+            context = SimpleNamespace(pipeline=pipeline, ws_manager=ws_manager, config=self.config,
+                                      plugin_lock=self.mutation_lock)
+            private = None
+            if state.registration.payload_handlers:
+                try:
+                    private = PrivateApp.bind(state, self.config, pipeline, tx_service)
+                except Exception:
+                    # An unavailable optional transport must never take down the dashboard.
+                    logger.warning("Private radio binding failed for %s", state.name)
+                context.private_app = private
+            started = False
             for name, build, wire in state.registration.services:
                 service = None
                 try:
@@ -259,12 +294,43 @@ class PluginRuntime:
                         wire(service, context)
                     await asyncio.wait_for(service.start(), timeout=30)
                     self.live.append((state.name, service))
+                    started = True
                 except Exception as exc:
                     state.status = "failed"
                     state.error = "Plugin service failed: " + type(exc).__name__
                     if service is not None:
                         await self._stop(service)
                     logger.warning("Plugin service %s failed (%s)", name, type(exc).__name__)
+            if private and started and state.status == "loaded":
+                self._private_apps[state.name] = private
+                private.activate()
+
+        if self._private_apps:
+            self._pipeline = pipeline
+            pipeline.private_app_rx = self._receive_private
+
+    def _receive_private(self, packet):
+        for app in self._private_apps.values():
+            app.receive(packet)
+
+    def private_error(self, name):
+        app = self._private_apps.get(name)
+        if app is None:
+            return "Private radio unavailable. Check the native receiver, identity and channel binding, then restart Meshpoint."
+        if not app.current():
+            return "Private radio binding changed. Check settings and restart Meshpoint."
+        return ""
+
+    async def revoke_private(self, names):
+        # Invalidate all affected bindings before yielding to queued RX or TX.
+        stopping = []
+        for name in tuple(names):
+            app = self._private_apps.pop(name, None)
+            worker = app.close() if app else None
+            if worker:
+                stopping.append(worker)
+        if stopping:
+            await asyncio.wait(stopping, timeout=2)
 
     async def _stop(self, service):
         try:
@@ -273,6 +339,10 @@ class PluginRuntime:
             logger.warning("Plugin service cleanup failed")
 
     async def stop(self):
+        if self._pipeline is not None:
+            self._pipeline.private_app_rx = None
+            self._pipeline = None
+        await self.revoke_private(self._private_apps)
         for _, service in reversed(self.live):
             await self._stop(service)
         self.live.clear()

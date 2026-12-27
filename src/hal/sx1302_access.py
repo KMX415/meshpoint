@@ -11,6 +11,7 @@ TX_LOCK = threading.Lock()
 TX_FREE = 2
 TX_SCHEDULED = 3
 TX_EMITTING = 4
+TX_REJECTED = -5  # caller vetoed submission before lgw_send
 POLL_SECONDS = 0.01
 BUSY_TIMEOUT_SECONDS = 10.0
 
@@ -23,7 +24,7 @@ def serialized_hal(method):
     return call
 
 
-def send_immediate(wrapper, packet):
+def send_immediate(wrapper, packet, *, before_submit=None):
     """Wait for a free transmitter, send, and wait for bounded completion.
 
     Keep TX ownership across airtime, but release HAL_LOCK between polls so
@@ -41,9 +42,14 @@ def send_immediate(wrapper, packet):
                     raise RuntimeError("Concentrator not started, cannot transmit")
                 state = wrapper.get_tx_status(packet.rf_chain)
                 if state == TX_FREE:
-                    airtime = wrapper.get_time_on_air(packet) / 1000.0
+                    airtime_ms = wrapper.get_time_on_air(packet)
+                    airtime = airtime_ms / 1000.0
                     if airtime <= 0:
                         raise RuntimeError("HAL returned invalid TX airtime")
+                    # A queued plugin may have lost its permission while the
+                    # transmitter was busy. Use the HAL's final frame airtime.
+                    if before_submit is not None and not before_submit(airtime_ms):
+                        return TX_REJECTED
                     result = wrapper._lib.lgw_send(ctypes.byref(packet))
                     if result != 0:
                         return result

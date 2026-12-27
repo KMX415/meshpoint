@@ -725,7 +725,7 @@ def saved_plugin_section(plugin_id: str, fallback: object = None) -> dict:
 
 def save_section_to_yaml(
     section: str, values: dict | bool, *, merge_subsection: str | None = None,
-    replace_section: bool = False,
+    replace_section: bool = False, also_merge: dict[str, dict] | None = None,
 ) -> None:
     """Merge values into a section of local.yaml without destroying other sections.
 
@@ -733,6 +733,7 @@ def save_section_to_yaml(
     and writes back. Creates the file if it doesn't exist.
     A boolean replaces a top-level permission flag instead of merging a mapping.
     Use replace_section for a complete validated section to discard stale fields.
+    also_merge applies related partial sections in the same file write.
     """
     path = _get_local_yaml_path()
     existing: dict = {}
@@ -752,6 +753,10 @@ def save_section_to_yaml(
         existing[section] = {**existing[section], **values}
     else:
         existing[section] = values
+
+    for name, changes in (also_merge or {}).items():
+        saved = existing.get(name)
+        existing[name] = {**saved, **changes} if isinstance(saved, dict) else changes
 
     path.parent.mkdir(parents=True, exist_ok=True)
     try:

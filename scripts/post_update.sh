@@ -10,10 +10,15 @@ info() { echo "[post_update] $*"; }
 
 CHANGED=0
 
+# Resolve the platform before migrations. On nodes this also confirms the
+# running systemd manager no longer has gateway reset hooks loaded.
+PLATFORM="$("${MESHPOINT_DIR}/venv/bin/python" -I -B "${MESHPOINT_DIR}/scripts/upgrade_platform.py" --activate)"
+info "Verified $PLATFORM service"
+
 # Preserve the generation across ordinary dashboard updates and retries.
 /usr/bin/python3 -I -B "${MESHPOINT_DIR}/src/plugins/private_state.py" ensure
 
-# ── 1. Sudoers rule ─────────────────────────────────────────────────
+# ── Sudoers rule ────────────────────────────────────────────────────
 SUDOERS_SRC="${MESHPOINT_DIR}/config/sudoers-meshpoint"
 SUDOERS_DST="/etc/sudoers.d/meshpoint"
 if [ -f "$SUDOERS_SRC" ]; then
@@ -25,22 +30,10 @@ if [ -f "$SUDOERS_SRC" ]; then
     fi
 fi
 
-# ── 2. Service file ─────────────────────────────────────────────────
-SERVICE_SRC="${MESHPOINT_DIR}/scripts/meshpoint.service"
-SERVICE_DST="/etc/systemd/system/meshpoint.service"
-if [ -f "$SERVICE_SRC" ]; then
-    if ! diff -q "$SERVICE_SRC" "$SERVICE_DST" >/dev/null 2>&1; then
-        info "Updating service file..."
-        cp "$SERVICE_SRC" "$SERVICE_DST"
-        systemctl daemon-reload
-        CHANGED=1
-    fi
-fi
-
-# ── 3. Config directory permissions ─────────────────────────────────
+# ── Config directory permissions ────────────────────────────────────
 chown -R meshpoint:meshpoint "${MESHPOINT_DIR}/config" 2>/dev/null || true
 
-# ── 3a. Service-user group membership (idempotent) ──────────────────
+# ── Service-user group membership (idempotent) ──────────────────────
 # v0.7.4+: meshpoint user needs systemd-journal + adm to read its own
 # logs from the dashboard without sudo. Existing installs upgraded
 # from <=v0.7.3 won't have this until we re-run usermod here.
@@ -67,8 +60,8 @@ if [ -f "$UDEV_FILE_ESP" ] && [ "$(cat "$UDEV_FILE_ESP")" = "$UDEV_RULE_ESP_OLD"
     CHANGED=1
 fi
 
-# ── 4. HAL TX sync word patch (one-time, ~2 minutes if needed) ──────
-if [ -f "$HAL_SRC" ]; then
+# ── HAL TX sync word patch (one-time, ~2 minutes if needed) ─────────
+if [ -f "$HAL_SRC" ] && [ "$PLATFORM" = "gateway" ]; then
     if ! grep -q "PEAK1_POS.*sx1302_tx_sw_peak1" "$HAL_SRC"; then
         info "TX sync word patch needed (this takes ~2 minutes)..."
         bash "${MESHPOINT_DIR}/scripts/patch_hal.sh"

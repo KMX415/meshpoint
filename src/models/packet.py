@@ -106,6 +106,9 @@ class Packet:
     # Live companion advert matched to one complete RF position field.
     # Capture-only provenance, never restored from a contact or serialized.
     meshcore_advert_position: bool = False
+    # Local RX evidence only. An exact PSK slot does not grant permission
+    # to export PRIVATE_APP, reply to it, or trust its claimed sender.
+    private_app_slot_verified: bool = False
 
     @property
     def hop_count(self) -> int:

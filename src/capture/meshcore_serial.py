@@ -1,6 +1,20 @@
 """MeshCore serial transport with per-connection boot-line handling."""
 
 import os
+import re
+
+
+def serial_identity(event) -> str | None:
+    """Read a full companion key from this handshake, never from a USB path."""
+    from meshcore import EventType
+
+    payload = getattr(event, "payload", None)
+    if getattr(event, "type", None) != EventType.SELF_INFO or not isinstance(payload, dict):
+        return None
+    key = payload.get("public_key")
+    if not isinstance(key, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", key) or key == "0" * 64:
+        return None
+    return key.lower()
 
 
 def create_serial_connection(port: str, baud_rate: int, *, compatibility: str = "automatic"):

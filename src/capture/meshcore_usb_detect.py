@@ -16,7 +16,7 @@ import asyncio
 import glob
 import logging
 import os
-from typing import Optional
+from typing import AbstractSet, Optional
 
 from src.hal.usb_classifier import PortClass, UsbPortClassifier
 
@@ -39,7 +39,7 @@ def ports_used_by_other_services(config) -> frozenset[str]:
     return frozenset(port.strip() for port in ports if port and port.strip())
 
 
-def is_same_port(port: str, others: frozenset[str]) -> bool:
+def is_same_port(port: str, others: AbstractSet[str]) -> bool:
     """Whether *port* is one of *others*, following /dev/serial/by-id links."""
     return os.path.realpath(port) in {os.path.realpath(p) for p in others}
 
@@ -82,16 +82,18 @@ async def probe_meshcore_device(
     timeout: float = _PROBE_TIMEOUT_SECONDS,
     compatibility: str = "automatic",
     expected_key: Optional[str] = None,
+    others: Optional[set[str]] = None,
 ) -> bool:
     """Connect to *port*, verify it responds, and release the probe connection.
 
-    With *expected_key*, only the companion with that public key counts.
+    With *expected_key*, only the companion with that public key counts. A
+    port where another companion answered is added to *others*.
     """
     mc = None
     detected = False
     try:
         from meshcore import MeshCore, EventType
-        from src.capture.meshcore_serial import create_serial_connection
+        from src.capture.meshcore_serial import create_serial_connection, serial_identity
 
         # Retain ownership before connecting: a failed connect can leave the
         # SDK dispatcher and the port open.
@@ -100,7 +102,9 @@ async def probe_meshcore_device(
         info = await asyncio.wait_for(mc.connect(), timeout=timeout)
         if info is None:
             return False
-        if expected_key and info.payload.get("public_key") != expected_key:
+        if expected_key and serial_identity(info) != expected_key:
+            if others is not None:
+                others.add(port)
             logger.info("Port %s is a different MeshCore companion, skipping", port)
             return False
         result = await asyncio.wait_for(
@@ -131,19 +135,25 @@ async def detect_meshcore_port(
     baud: int = 115200,
     compatibility: str = "automatic",
     expected_key: Optional[str] = None,
+    others: Optional[set[str]] = None,
 ) -> Optional[str]:
     """Return the first USB serial port with a responding MeshCore device.
 
-    With *expected_key*, only the companion with that public key counts.
+    With *expected_key*, only the companion with that public key counts. Ports
+    where another companion answered are added to *others*.
     """
     candidates = find_serial_candidates(exclude_ports)
     if not candidates:
         return None
 
     for port in candidates:
+        # Links can move while the ports before this one are probed.
+        if is_same_port(port, exclude_ports):
+            continue
         logger.debug("Probing %s for MeshCore device...", port)
         if await probe_meshcore_device(
             port, baud, compatibility=compatibility, expected_key=expected_key,
+            others=others,
         ):
             logger.info("MeshCore device detected on %s", port)
             return port

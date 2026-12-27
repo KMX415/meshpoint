@@ -133,13 +133,16 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         enabled=config.dashboard.web_terminal_enabled,
     )
     from src.radio.pimesh_runtime import provisioned
+    pimesh = provisioned(config)
+    wismesh = _is_node_platform(config) and not pimesh
     update_routes.init_routes(
         applier=UpdateApplier(
+            wismesh=wismesh,
             rollback_state_path=resolve_rollback_state_path(
                 config.storage.database_path,
             ),
         ),
-        registry=ReleaseChannelRegistry(pimesh=provisioned(config)),
+        registry=ReleaseChannelRegistry(pimesh=pimesh),
         changelog_path=Path(__file__).resolve().parents[2] / "docs" / "CHANGELOG.md",
         rollback_state_path=resolve_rollback_state_path(
             config.storage.database_path,
@@ -194,11 +197,11 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
             await _hydrate_public_keys(pipeline)
 
         await pipeline.start()
-        await plugin_runtime.start(pipeline, ws_manager)
+        tx_service = _build_tx_service(config, pipeline)
+        await plugin_runtime.start(pipeline, ws_manager, tx_service=tx_service)
 
         import asyncio
         message_repo = MessageRepository(pipeline.database)
-        tx_service = _build_tx_service(config, pipeline)
         mc_source = _find_meshcore_source(pipeline)
         meshcore_tx_ref = None
         if tx_service and hasattr(tx_service, '_meshcore_tx'):
@@ -238,6 +241,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         upstream = UpstreamClient(
             config.upstream, identity,
             stats_reporter=pipeline.stats_reporter,
+            wismesh=wismesh,
         )
         pipeline.on_packet(upstream.send_packet)
         await upstream.start()
@@ -947,12 +951,12 @@ def _build_nodeinfo_broadcaster(
     with a non-zero value, so the radio tab can hot-reload from
     paused to active without a service restart.
 
-    Returns ``None`` only when transmit is disabled at the config
-    level, the TX service is unavailable, or the radio backend
-    isn't ready: in those cases there's nothing to broadcast on.
+    Nodes delegate periodic broadcasts to their daemon. Gateways need
+    an enabled, ready Meshtastic transmitter.
     """
-    if config.device.radio_hat.startswith("pimesh-"):
-        # Native daemon owns scheduled NodeInfo; do not repeatedly overwrite owner settings.
+    if _is_node_platform(config) or config.device.radio_hat.startswith("pimesh-"):
+        # The daemon owns scheduled NodeInfo. The bridge's send path calls
+        # setOwner(), which would overwrite its identity with stale YAML.
         return None
     if tx_service is None:
         return None

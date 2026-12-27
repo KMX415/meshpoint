@@ -1,10 +1,9 @@
 """Run the multi-step update from the dashboard.
 
-The applier walks ``git fetch`` -> ``git checkout -f`` -> ``git reset
---hard origin/<branch>`` -> detached ``apply_finish.sh`` (``systemctl
-stop`` -> ``pip install -r requirements.txt`` -> ``post_update.sh`` ->
-``systemctl restart``). Git runs while the service is still up so the HTTP
-stream can finish; the finish script runs in a new session after the stop.
+The applier fetches, checks out and resets to the target, then starts
+``apply_finish.sh`` in a new session. The finisher refreshes dependencies
+and runs migrations while the service is up, then restarts Meshpoint.
+WisMesh checks the target's upgrade support before changing the tree.
 
 Dashboard apply intentionally does **not** run full ``install.sh`` (no
 ``apt-get upgrade`` on every click). Use ``sudo bash scripts/install.sh``
@@ -28,6 +27,7 @@ if the new build fails to come up healthy.
 from __future__ import annotations
 
 import logging
+import re
 import shlex
 import subprocess
 import time
@@ -58,6 +58,7 @@ class ApplyAttempt:
     timeout_seconds: float = 600.0
     detached: bool = False
     finish_script: Optional[str] = None
+    verify_oid: bool = False
 
 
 @dataclass
@@ -104,12 +105,14 @@ class UpdateApplier:
         service_name: str = "meshpoint",
         runner: Runner = shell_runner,
         rollback_state_path: Path | None = None,
+        wismesh: bool = False,
     ) -> None:
         self._repo_path = repo_path
         self._install_script = install_script
         self._finish_script = finish_script
         self._service_name = service_name
         self._runner = runner
+        self._wismesh = wismesh
         self._rollback_state_path = (
             rollback_state_path or DEFAULT_ROLLBACK_STATE_PATH
         )
@@ -124,6 +127,23 @@ class UpdateApplier:
         start = time.time()
         log: list[dict] = []
         pre_sha = self._capture_head_sha()
+        pinned = None
+        if self._wismesh:
+            # The target supplies its own finisher. Reject legacy targets
+            # before even replacing the last known rollback pointer.
+            # Update this specific tracking ref even on single-branch clones.
+            # Another update check could point FETCH_HEAD at a different branch.
+            target_ref = f"refs/remotes/origin/{branch}"
+            fetch = self._fetch_step(f"+refs/heads/{branch}:{target_ref}")
+            log.append(self._run_step(fetch, on_step))
+            if log[-1]["returncode"] == 0:
+                pinned = self._wismesh_target(target_ref, log, on_step)
+            if not pinned:
+                return ApplyResult(
+                    success=False, duration_seconds=time.time() - start,
+                    pre_update_sha=pre_sha, target_branch=branch,
+                    failed_step=log[-1]["step"], log=log,
+                )
         if pre_sha:
             # Persist before mutating the tree. The apply stream often dies when
             # systemctl restart drops the HTTP connection; route-level persist
@@ -143,7 +163,7 @@ class UpdateApplier:
                 "dashboard rollback will stay disabled for this run",
                 self._repo_path,
             )
-        steps = self._build_chain(branch)
+        steps = self._build_chain(branch, pinned)
         for step in steps:
             entry = self._run_step(step, on_step)
             log.append(entry)
@@ -173,6 +193,15 @@ class UpdateApplier:
         """Reset the install tree to a prior commit and restart service."""
         start = time.time()
         log: list[dict] = []
+        if self._wismesh:
+            pinned = self._wismesh_target(sha, log, on_step)
+            if not pinned:
+                return ApplyResult(
+                    success=False, duration_seconds=time.time() - start,
+                    pre_update_sha=sha, target_branch="rollback",
+                    failed_step=log[-1]["step"], log=log,
+                )
+            sha = pinned
         steps = [
             ApplyAttempt(
                 label="git reset",
@@ -207,23 +236,55 @@ class UpdateApplier:
             log=log,
         )
 
-    def _build_chain(self, branch: str) -> Iterable[ApplyAttempt]:
-        return (
-            ApplyAttempt(
-                label="git fetch",
-                args=["sudo", "git", "fetch", "origin", branch],
+    def _fetch_step(self, refspec: str) -> ApplyAttempt:
+        return ApplyAttempt(
+            label="git fetch",
+            args=["sudo", "git", "fetch", "origin", refspec],
+            cwd=self._repo_path,
+            timeout_seconds=180,
+        )
+
+    def _wismesh_target(
+        self, ref: str, log: list[dict], on_step: Optional[StreamCallback],
+    ) -> str | None:
+        """Pin the commit and check for the platform-aware upgrade helper."""
+        def resolve(label: str, spec: str) -> str | None:
+            step = ApplyAttempt(
+                label=label,
+                args=["sudo", "git", "rev-parse", "--verify", "--end-of-options", spec],
                 cwd=self._repo_path,
-                timeout_seconds=180,
-            ),
+                timeout_seconds=30,
+                verify_oid=True,
+            )
+            entry = self._run_step(step, on_step)
+            log.append(entry)
+            return entry["stdout"].strip() if entry["returncode"] == 0 else None
+
+        commit = resolve("WisMesh target commit", f"{ref}^{{commit}}")
+        if not commit or not resolve(
+            "WisMesh upgrade support", f"{commit}:scripts/upgrade_platform.py",
+        ):
+            return None
+        return commit
+
+    def _build_chain(
+        self, branch: str, pinned: str | None = None,
+    ) -> Iterable[ApplyAttempt]:
+        if not pinned:
+            yield self._fetch_step(branch)
+        # Never check out a stale local branch or re-resolve a moving ref
+        # between the WisMesh compatibility check and the final hard reset.
+        checkout = ["-B", branch, pinned] if pinned else [branch]
+        yield from (
             ApplyAttempt(
                 label="git checkout",
-                args=["sudo", "git", "checkout", "-f", branch],
+                args=["sudo", "git", "checkout", "-f", *checkout],
                 cwd=self._repo_path,
                 timeout_seconds=60,
             ),
             ApplyAttempt(
                 label="git reset",
-                args=["sudo", "git", "reset", "--hard", f"origin/{branch}"],
+                args=["sudo", "git", "reset", "--hard", pinned or f"origin/{branch}"],
                 cwd=self._repo_path,
                 timeout_seconds=60,
             ),
@@ -274,6 +335,14 @@ class UpdateApplier:
             if on_step:
                 on_step(step.label, "error", _public_step_detail(entry))
             return entry
+        if step.verify_oid and (
+            rc or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", stdout.strip())
+        ):
+            rc = rc or 1
+            stderr = (
+                "Cannot verify WisMesh upgrade support in this revision. "
+                "Choose a revision with scripts/upgrade_platform.py."
+            )
         entry = {
             "step": step.label,
             "command": shlex.join(step.args),
@@ -316,8 +385,8 @@ def _public_step_detail(entry: dict) -> dict:
     if entry.get("detached"):
         detail["detached"] = True
         detail["note"] = (
-            "Continues in background: stop service, pip install, "
-            "post-update migrations, restart."
+            "Dependency refresh and post-update migrations continue in the "
+            "background before the service restarts."
         )
     stdout = (entry.get("stdout") or "").strip()
     stderr = (entry.get("stderr") or "").strip()

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from src.models.packet import PacketType
+from src.models.packet import Packet, PacketType, Protocol
 
 PORTNUM_TEXT = 1
 PORTNUM_POSITION = 3
@@ -24,11 +24,20 @@ PORTNUM_TELEMETRY = 67
 PORTNUM_TRACEROUTE = 70
 PORTNUM_NEIGHBORINFO = 71
 PORTNUM_MAP_REPORT = 73
+PORTNUM_PRIVATE_APP = 256
 
 _Result = tuple[Optional[dict[str, Any]], PacketType]
 
 
+def is_private_app(packet: Packet) -> bool:
+    return (packet.protocol == Protocol.MESHTASTIC
+            and (packet.decoded_payload or {}).get("portnum") == PORTNUM_PRIVATE_APP)
+
+
 def dispatch_portnum(portnum: int, payload: bytes) -> _Result:
+    if portnum in (PORTNUM_PRIVATE_APP, "PRIVATE_APP", "256"):
+        # Keep private bytes only in Packet.raw_app_payload, never in to_dict().
+        return {"portnum": PORTNUM_PRIVATE_APP}, PacketType.UNKNOWN
     handler = _HANDLERS.get(portnum)
     if handler:
         return handler(payload)

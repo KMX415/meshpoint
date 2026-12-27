@@ -50,6 +50,15 @@ test('saving visible TX settings succeeds without absent relay filter controls',
     assert.deepEqual(restarts, ['Transmit settings updated.']);
 });
 
+test('a live duty limit change does not prompt for a service restart', async () => {
+    const { card, calls, restarts, status } = setup({ saved: true, restart_required: false });
+    card._dutyEl.value = '0.5';
+    await card._onSubmit({ preventDefault() {} });
+    assert.equal(calls[0].payload.max_duty_cycle_percent, 0.5);
+    assert.equal(status.dataset.kind, 'success');
+    assert.deepEqual(restarts, []);
+});
+
 for (const [name, result] of [['failed response', null], ['request rejection', new Error('offline')]]) {
     test(`${name} leaves an error instead of Saving and does not signal restart`, async () => {
         const { card, calls, restarts, status } = setup(result);

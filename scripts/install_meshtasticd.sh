@@ -13,6 +13,19 @@ PRESET="${MESHTASTICD_PRESET:-lora-RAK6421-13302-slot1.yaml}"
 info()  { echo -e "\033[0;32m[INFO]\033[0m  $*"; }
 warn()  { echo -e "\033[1;33m[WARN]\033[0m  $*"; }
 
+# A gateway-to-node migration can already have local.yaml. Only provision
+# when the daemon itself is new. Never rewrite presets, identity or channels
+# on an upgrade, even if they differ from the current installer defaults.
+if [[ -s "$MESHTASTICD_CONFIG" ]] && command -v meshtasticd >/dev/null; then
+    info "Keeping existing meshtasticd configuration and radio state"
+    exit 0
+fi
+if [[ -e "$MESHTASTICD_CONFIG" || -L "$MESHTASTICD_CONFIG" || -d "$MESHTASTICD_CONFIGD" \
+      || -e /var/lib/meshtasticd ]] || command -v meshtasticd >/dev/null; then
+    warn "Incomplete meshtasticd installation. Check configuration and state before provisioning."
+    exit 1
+fi
+
 _detect_debian_repo() {
     local version_id=""
     if [ -f /etc/os-release ]; then
@@ -89,7 +102,7 @@ install_lora_preset() {
     else
         warn "Preset not found: ${PRESET}"
         warn "Check /etc/meshtasticd/available.d/ or config/meshtasticd/ in the repo."
-        return
+        return 1
     fi
 
     cp "${source}" "${target}"
@@ -130,3 +143,6 @@ enable_spi_overlay
 write_meshtasticd_config
 install_lora_preset
 enable_meshtasticd_service
+# Only a newly provisioned, still-unconfigured radio may take settings from
+# setup on first connection. Existing installations never receive this marker.
+install -o meshpoint -g meshpoint -m 0600 /dev/null /opt/meshpoint/config/.wismesh-meshtastic-pending

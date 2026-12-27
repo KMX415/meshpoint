@@ -23,6 +23,7 @@ from dataclasses import replace
 from typing import AsyncIterator, Optional
 
 from src.capture.base import CaptureSource
+from src.capture.meshcore_serial import serial_identity
 from src.models.packet import Protocol, RawCapture
 from src.models.signal import SignalMetrics
 
@@ -75,6 +76,10 @@ class MeshcoreUsbCaptureSource(CaptureSource):
         self._companion_key: Optional[str] = None
         self._wrong_companion = False
         self._meshcore = None
+        self._serial_identity: str | None = None
+        # Only Set Radio binds recovery to a specific companion. Keep this
+        # across failed retries until the original is fully attached again.
+        self._radio_recovery_key: str | None = None
         self._queue: asyncio.Queue = asyncio.Queue(maxsize=500)
         self._running = False
         self._connected = False
@@ -235,15 +240,22 @@ class MeshcoreUsbCaptureSource(CaptureSource):
 
     async def _search_port(self) -> Optional[str]:
         """Look for the companion on every port; None if the port is fixed."""
+        from src.capture.meshcore_usb_detect import is_same_port
+
         if self.connection_type == "tcp" or self._configured_port:
             return None
+        others: set[str] = set()
         try:
-            return await self._resolve_port()
+            return await self._resolve_port(others)
         except Exception:
             logger.warning(
                 "MeshCore USB port search failed; will retry", exc_info=True,
             )
             return None
+        finally:
+            # Another companion answered on our port, so do not reset it.
+            if is_same_port(self._resolved_port, others):
+                self._wrong_companion = True
 
     async def _connect(self, port: str) -> None:
         try:
@@ -275,12 +287,17 @@ class MeshcoreUsbCaptureSource(CaptureSource):
                 self._connected = False
                 return
 
+            identity = serial_identity(response) if self.connection_type == "serial" else None
+            if self._radio_recovery_key is not None and identity != self._radio_recovery_key:
+                await self._disconnect()
+                logger.warning("Set Radio recovery waiting for the original MeshCore companion")
+                return
+
             if self.connection_type == "serial":
-                key = response.payload.get("public_key")
                 # Another radio can take over the port name. Refuse it before
                 # any callback writes this companion's settings to it.
                 self._wrong_companion = bool(
-                    self._companion_key and key != self._companion_key
+                    self._companion_key and identity != self._companion_key
                 )
                 if self._wrong_companion:
                     await self._disconnect()
@@ -291,7 +308,7 @@ class MeshcoreUsbCaptureSource(CaptureSource):
                         port,
                     )
                     return
-                self._companion_key = key
+                self._companion_key = identity
             await self._cache_device_info_on_connect()
 
             for event_type in (
@@ -308,6 +325,8 @@ class MeshcoreUsbCaptureSource(CaptureSource):
                 self._subscriptions.append(sub)
 
             await self._meshcore.start_auto_message_fetching()
+            self._serial_identity = identity
+            self._radio_recovery_key = None
             self._connected = True
             logger.info(
                 "MeshCore USB source started on %s @ %d baud",
@@ -336,6 +355,7 @@ class MeshcoreUsbCaptureSource(CaptureSource):
 
     async def _disconnect(self) -> None:
         self._connected = False
+        self._serial_identity = None
         self._recent_raw_adverts.clear()
         if self._meshcore:
             for sub in self._subscriptions:
@@ -396,9 +416,12 @@ class MeshcoreUsbCaptureSource(CaptureSource):
                             self._resolved_port, port,
                         )
                     self._resolved_port = port
+                    self._wrong_companion = False
                 elif (
                     attempt >= 2
                     and self.connection_type == "serial"
+                    # Set Radio recovery must identify the companion first.
+                    and self._radio_recovery_key is None
                     and not self._wrong_companion
                     and not self._port_reserved()
                 ):
@@ -703,7 +726,7 @@ class MeshcoreUsbCaptureSource(CaptureSource):
                 except Exception:
                     logger.debug("Failed to restart auto fetching", exc_info=True)
 
-    async def _resolve_port(self) -> Optional[str]:
+    async def _resolve_port(self, others: Optional[set[str]] = None) -> Optional[str]:
         if self.connection_type == "tcp":
             return f"tcp://{self._tcp_host}:{self._tcp_port}"
         if self._configured_port:
@@ -716,6 +739,7 @@ class MeshcoreUsbCaptureSource(CaptureSource):
             baud=self._baud_rate,
             compatibility=self._serial_compatibility,
             expected_key=self._companion_key,
+            others=others,
         )
 
 

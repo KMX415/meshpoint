@@ -18,22 +18,22 @@ log() {
     logger -t meshpoint-apply-finish "$*" 2>/dev/null || true
 }
 
-_on_error() {
-    log "failed near line ${1:-?}; attempting ${SERVICE} restart"
-    /usr/bin/systemctl restart "${SERVICE}" || true
-}
-trap '_on_error ${LINENO}' ERR
+# A failed migration may leave the old gateway stop hook loaded on a node.
+# Never restart from the error path.
+trap 'log "failed near line ${LINENO}; automatic restart withheld"' ERR
 
 # Do NOT systemctl stop here. This script is spawned from the meshpoint
 # service process; stop kills the unit cgroup and terminates us before
 # pip or restart can finish. Restart at the end stops the concentrator.
 
-if [[ -x "$PIP" && -f "$REQ" ]]; then
-    log "Refreshing Python dependencies"
-    "$PIP" install --upgrade pip -q
-    "$PIP" install -r "$REQ" -q
-    "$PIP" install pyserial -q
+if [[ ! -x "$PIP" || ! -f "$REQ" ]]; then
+    log "Missing installed venv or requirements; automatic restart withheld"
+    exit 1
 fi
+log "Refreshing Python dependencies"
+"$PIP" install --upgrade pip -q
+"$PIP" install -r "$REQ" -q
+"$PIP" install pyserial -q
 
 log "Running post_update migrations"
 /bin/bash "${MESHPOINT_DIR}/scripts/post_update.sh"

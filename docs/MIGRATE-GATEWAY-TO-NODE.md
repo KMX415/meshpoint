@@ -11,13 +11,10 @@ On **Node** platforms, meshtasticd must be running **before** Meshpoint starts. 
 
 ## WisMesh Node (fresh install)
 
-Use the long-lived branch documented in [`docs/plans/WISMESH-BRANCH.md`](plans/WISMESH-BRANCH.md):
+Start from a checkout containing `scripts/upgrade_platform.py`. For an existing WisMesh radio, use the [upgrade instructions](WISMESH-NODE.md#upgrade-an-existing-wismesh-node) instead.
 
 ```bash
 cd /opt/meshpoint
-sudo git fetch origin
-sudo git checkout feat/wismesh-hat
-sudo git pull
 sudo ./scripts/install.sh --platform node
 sudo meshpoint setup
 ```
@@ -30,8 +27,6 @@ Only do this when the Pi actually has a WisMesh HAT (not an SX1302 concentrator)
 
 ```bash
 cd /opt/meshpoint
-sudo git checkout feat/wismesh-hat
-sudo git pull
 sudo meshpoint migrate-platform --to node
 sudo ./scripts/install.sh --platform node
 sudo systemctl restart meshtasticd meshpoint
@@ -65,11 +60,11 @@ Look for `meshtasticd bridge connected to 127.0.0.1:4403` and `Meshtastic DM ide
 | Symptom | Fix |
 |---------|-----|
 | meshtasticd crash: blank MAC | Ensure `/etc/meshtasticd/config.yaml` has `General.MACAddressSource: eth0` (or `wlan0`) |
-| meshtasticd crash: no preset | Re-run `sudo ./scripts/install_meshtasticd.sh` (installs bundled 13302 preset) |
+| meshtasticd crash: no preset | Check the active config directory and restore the saved profile for the installed module and slot. The installer preserves existing profiles. |
 | TX power ~22 dBm on RAK13302 1W module | 13300 preset or PA not powered | `meshtastic --host localhost:4403 --info` should show `txPower=30` and preset `13302` |
 | Meshpoint cannot connect to 4403 | Start meshtasticd first: `sudo systemctl restart meshtasticd` then `sudo systemctl restart meshpoint` |
-| Dashboard Apply fails at install.sh | Git may still be current while install failed. Run `sudo dpkg --configure -a`, then Apply again or `sudo bash scripts/install.sh` + restart |
-| Wrong platform detected | Override with `sudo ./scripts/install.sh --platform node` or edit `device.platform` in `local.yaml` |
+| Dashboard upgrade stops before restart | Check the dependency and service migration error before retrying. Verify the loaded service has no gateway reset hooks on a node. |
+| Wrong platform detected | Check the hardware, saved platform and capture sources together. Use `meshpoint migrate-platform` for an intentional conversion. |
 | OTA packets in logs then silence | Restart both services; do not run `meshtastic --host` while Meshpoint is up (single TCP client) |
 | Phone DM delivered but not on dashboard | meshtasticd node id must match DM destination; see `Meshtastic DM identity` in logs. Remove stale `transmit.node_id` if it disagrees with meshtasticd |
 | RSSI looks weak at short range | Check `hops=0 direct` on `>> PKT` line; values are from meshtasticd unchanged. Weak direct RSSI usually means the other radio's antenna/TX, not Meshpoint |

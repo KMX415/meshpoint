@@ -324,12 +324,21 @@ class MessagingChat {
             else this._renderEmptyState();
         }
         if (!convo) return;
+        const slot = /^broadcast:meshtastic:(\d+)$/.exec(convo.node_id);
+        const channel = slot && window.messagingPanel.meshtasticChannel(Number(slot[1]));
+        if (slot) {
+            this._headerName.textContent = channel?.name || 'Channel ' + slot[1];
+            this._headerSubtitle.textContent = channel
+                ? 'Meshtastic channel'
+                : 'History only. Check this channel in Settings.';
+        }
         const disabled = !window.messagingPanel.canSend(convo);
         this._input.disabled = disabled;
         this._sendBtn.disabled = disabled;
         this._input.placeholder = !disabled ? 'Type a message…'
             : convo.node_id?.includes(':unmapped:') ? "Can't reply: no matching local channel"
             : window.meshpointReadOnly ? 'Read-only access'
+            : slot && !channel ? 'Channel unavailable'
             : convo.protocol === 'meshcore' ? 'MeshCore TX unavailable' : 'Meshtastic TX unavailable';
     }
 
