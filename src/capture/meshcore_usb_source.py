@@ -23,6 +23,7 @@ from dataclasses import replace
 from typing import AsyncIterator, Optional
 
 from src.capture.base import CaptureSource
+from src.capture.meshcore_serial import serial_identity
 from src.models.packet import Protocol, RawCapture
 from src.models.signal import SignalMetrics
 
@@ -71,6 +72,10 @@ class MeshcoreUsbCaptureSource(CaptureSource):
         self._companion_boot_time = companion_boot_time
         self._serial_compatibility = serial_compatibility
         self._meshcore = None
+        self._serial_identity: str | None = None
+        # Only Set Radio binds recovery to a specific companion. Keep this
+        # across failed retries until the original is fully attached again.
+        self._radio_recovery_key: str | None = None
         self._queue: asyncio.Queue = asyncio.Queue(maxsize=500)
         self._running = False
         self._connected = False
@@ -245,6 +250,12 @@ class MeshcoreUsbCaptureSource(CaptureSource):
                 self._connected = False
                 return
 
+            identity = serial_identity(response) if self.connection_type == "serial" else None
+            if self._radio_recovery_key is not None and identity != self._radio_recovery_key:
+                await self._disconnect()
+                logger.warning("Set Radio recovery waiting for the original MeshCore companion")
+                return
+
             await self._cache_device_info_on_connect()
 
             for event_type in (
@@ -261,6 +272,8 @@ class MeshcoreUsbCaptureSource(CaptureSource):
                 self._subscriptions.append(sub)
 
             await self._meshcore.start_auto_message_fetching()
+            self._serial_identity = identity
+            self._radio_recovery_key = None
             self._connected = True
             logger.info(
                 "MeshCore USB source started on %s @ %d baud",
@@ -289,6 +302,7 @@ class MeshcoreUsbCaptureSource(CaptureSource):
 
     async def _disconnect(self) -> None:
         self._connected = False
+        self._serial_identity = None
         self._recent_raw_adverts.clear()
         if self._meshcore:
             for sub in self._subscriptions:
@@ -331,7 +345,14 @@ class MeshcoreUsbCaptureSource(CaptureSource):
                     return
 
                 attempt += 1
-                if attempt >= 2 and self._resolved_port and self.connection_type == "serial":
+                # The port may now belong to a different companion. During
+                # Set Radio recovery only a handshake can identify it safely.
+                if (
+                    attempt >= 2
+                    and self._resolved_port
+                    and self.connection_type == "serial"
+                    and self._radio_recovery_key is None
+                ):
                     from src.capture.meshcore_dtr import pulse_dtr_reset
 
                     await asyncio.to_thread(
