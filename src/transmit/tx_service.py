@@ -77,6 +77,7 @@ class TxService:
         persist_derived_node_id: bool = True,
         node_repo=None,
         serial_sources: Optional[list] = None,
+        meshtastic_config=None,
     ):
         self._wrapper = wrapper
         self._native_tx_lock = asyncio.Lock()
@@ -90,6 +91,7 @@ class TxService:
         self._radio_config = radio_config
         self._primary_channel_name = primary_channel_name
         self._device_id = device_id
+        self._meshtastic_config = meshtastic_config
         self._builder = None
         self._packet_counter = random.randint(1, 0xFFFF)
         self._node_id_source: str = "random"
@@ -305,6 +307,12 @@ class TxService:
             serial_source = await self._resolve_serial_send_source(dest_int)
             if serial_source is not None:
                 channel_name = self._channel_name_for_index(channel)
+                if channel_name is None:
+                    return SendResult(
+                        success=False,
+                        protocol="meshtastic",
+                        error=self._unavailable_channel_error(channel),
+                    )
                 stick_channel_index = serial_source.resolve_channel_index(
                     channel_name
                 )
@@ -354,6 +362,12 @@ class TxService:
 
         packet_id = self._next_packet_id()
         channel_hash, channel_key = self._resolve_channel(channel)
+        if channel != 0 and channel_key is None:
+            return SendResult(
+                success=False,
+                protocol="meshtastic",
+                error=self._unavailable_channel_error(channel),
+            )
         if echo_hash is not None:
             channel_hash = echo_hash
         recipient_pubkey = None
@@ -1053,46 +1067,87 @@ class TxService:
                 return src
         return None
 
-    def _channel_name_for_index(self, channel: int) -> str:
+    def _configured_channel_name(self, channel: int) -> str | None:
+        """Return configured secondary channel name for a 1-based index.
+
+        Returns ``None`` when ``meshtastic_config`` is unset, and ``""`` when
+        it is set but ``channel`` is out of range.
+        """
+        if channel <= 0 or self._meshtastic_config is None:
+            return None
+        names = list(self._meshtastic_config.channel_keys.keys())
+        if channel - 1 < len(names):
+            return names[channel - 1]
+        return ""
+
+    def _unavailable_channel_error(self, channel: int) -> str:
+        ch_name = self._configured_channel_name(channel)
+        if ch_name:
+            return (
+                f"Channel '{ch_name}' (index {channel}) is unavailable: "
+                "invalid or missing channel key"
+            )
+        return (
+            f"Channel {channel} is unavailable: invalid or missing channel key"
+        )
+
+    def _channel_name_for_index(self, channel: int) -> str | None:
         """Meshpoint channel name for a dashboard channel index.
 
         Used to map to a USB stick's independently numbered channel table.
         Credit: javastraat/meshpoint ``55950c8``.
         """
-        if channel != 0 and self._crypto is not None:
-            channel_keys = list(self._crypto._keys.items())
-            if channel - 1 < len(channel_keys):
-                return channel_keys[channel - 1][0]
-        return self._primary_channel_name or self._get_preset_name()
+        if channel == 0:
+            return self._primary_channel_name or self._get_preset_name()
+        if channel < 0 or self._crypto is None:
+            return None
+        if self._meshtastic_config is not None:
+            ch_name = self._configured_channel_name(channel)
+            if not ch_name or self._crypto.get_channel_key(ch_name) is None:
+                return None
+            return ch_name
+        channel_keys = list(self._crypto._keys.items())
+        if channel - 1 < len(channel_keys):
+            return channel_keys[channel - 1][0]
+        return None
 
     def _resolve_channel(self, channel: int) -> tuple[int, bytes | None]:
         """Resolve channel index to (hash, encryption_key).
 
         Returns the correct hash and key for the given channel so TX
-        packets are encrypted with the right PSK.
+        packets are encrypted with the right PSK. Secondary channels never
+        fall back to the primary default key when unavailable.
         """
         if self._crypto is None:
-            return 0x08, None
+            return (0x08, None) if channel == 0 else (0, None)
         try:
             keys = self._crypto.get_all_keys()
             if channel == 0:
                 key = keys[0]
                 name = self._primary_channel_name
+            elif channel < 0:
+                return 0, None
+            elif self._meshtastic_config is not None:
+                ch_name = self._configured_channel_name(channel)
+                if not ch_name:
+                    return 0, None
+                key = self._crypto.get_channel_key(ch_name)
+                if key is None:
+                    return 0, None
+                name = ch_name
             else:
                 channel_keys = list(self._crypto._keys.items())
                 if channel - 1 < len(channel_keys):
-                    ch_name, key = channel_keys[channel - 1]
-                    name = ch_name
+                    name, key = channel_keys[channel - 1]
                 else:
-                    key = keys[0]
-                    name = self._primary_channel_name
+                    return 0, None
 
             h = self._crypto.compute_channel_hash(name, key)
             logger.info("Channel %d hash: 0x%02X (name=%s)", channel, h, name)
             return h, key
         except (IndexError, Exception):
             logger.debug("Channel hash fallback to 0x08", exc_info=True)
-            return 0x08, None
+            return (0x08, None) if channel == 0 else (0, None)
 
     @staticmethod
     def _build_traceroute_reply_data(

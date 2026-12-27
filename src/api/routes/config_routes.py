@@ -604,31 +604,36 @@ async def update_channels(
             raise HTTPException(502, str(result))
         return {"saved": True, "restart_required": False, "channel_count": len(result)}
 
-    channel_keys = {}
+    primary_name: str | None = None
+    channel_keys: dict[str, str] = {}
     for ch in req.channels:
         if ch.index == 0:
-            _config.meshtastic.primary_channel_name = ch.name
-            try:
-                save_section_to_yaml(
-                    "meshtastic", {"primary_channel_name": ch.name}
-                )
-            except PermissionError as exc:
-                raise HTTPException(403, str(exc))
+            primary_name = ch.name
             continue
 
         if ch.enabled and ch.psk_b64:
+            _validate_meshtastic_key_b64(ch.psk_b64, channel_name=ch.name)
             channel_keys[ch.name] = ch.psk_b64
 
-    _config.meshtastic.channel_keys = channel_keys
+    if primary_name is not None:
+        try:
+            save_section_to_yaml(
+                "meshtastic", {"primary_channel_name": primary_name}
+            )
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc))
+        _config.meshtastic.primary_channel_name = primary_name
+
     try:
         save_section_to_yaml("meshtastic", {"channel_keys": channel_keys})
     except PermissionError as exc:
         raise HTTPException(403, str(exc))
+    _config.meshtastic.channel_keys = channel_keys
 
     if _crypto and hasattr(_crypto, "add_channel_key"):
         _crypto.clear_channel_keys()
         for name, key_b64 in channel_keys.items():
-            _crypto.add_channel_key(name, key_b64)
+            _add_meshtastic_channel_key(_crypto, name, key_b64)
 
     _refresh_channel_hash_map()
 
@@ -637,6 +642,30 @@ async def update_channels(
         "restart_required": False,
         "channel_count": len(channel_keys) + 1,
     }
+
+
+def _validate_meshtastic_key_b64(key_b64: str, *, channel_name: str) -> None:
+    """Validate a Meshtastic Base64 PSK without echoing the key value."""
+    try:
+        base64.b64decode(key_b64)
+    except (binascii.Error, ValueError, TypeError):
+        raise HTTPException(
+            400, f"Invalid Base64 key for channel '{channel_name}'"
+        ) from None
+
+
+def _add_meshtastic_channel_key(crypto, channel_name: str, key_b64: str) -> None:
+    """Load one Meshtastic channel key, skipping invalid Base64 entries."""
+    try:
+        crypto.add_channel_key(channel_name, key_b64)
+    except (binascii.Error, ValueError, TypeError):
+        logger.warning(
+            "Skipping Meshtastic channel '%s' due to invalid Base64 key; "
+            "correct or remove meshtastic.channel_keys.%s in config and "
+            "restart or save channels in the dashboard to re-enable it",
+            channel_name,
+            channel_name,
+        )
 
 
 MESHCORE_CHANNEL_KEY_BYTES = 16
@@ -738,7 +767,7 @@ async def update_meshcore_channels(
     if _crypto and hasattr(_crypto, "clear_channel_keys"):
         _crypto.clear_channel_keys()
         for name, key_b64 in _config.meshtastic.channel_keys.items():
-            _crypto.add_channel_key(name, key_b64)
+            _add_meshtastic_channel_key(_crypto, name, key_b64)
         for name, key_hex in channel_keys.items():
             key_b64 = base64.b64encode(binascii.unhexlify(key_hex)).decode()
             _crypto.add_channel_key(name, key_b64)

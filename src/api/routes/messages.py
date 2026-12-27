@@ -7,6 +7,8 @@ messages, contacts, and TX status endpoints for the local dashboard.
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import logging
 from typing import Optional
 
@@ -216,9 +218,11 @@ async def get_channels():
     ]
 
     if _config:
-        for i, (name, _key) in enumerate(
+        for i, (name, key_b64) in enumerate(
             _config.meshtastic.channel_keys.items(), start=1
         ):
+            if not _is_meshtastic_channel_available(name, key_b64):
+                continue
             channels.append({
                 "protocol": "meshtastic",
                 "channel": i,
@@ -309,6 +313,20 @@ async def get_status():
             mc_status["companion_name"] = radio.name
 
     return {"meshtastic": mt_status, "meshcore": mc_status}
+
+
+def _is_meshtastic_channel_available(name: str, key_b64: str) -> bool:
+    """Return True when a configured Meshtastic channel key is loaded/valid."""
+    crypto = (
+        getattr(_tx_service, "_crypto", None) if _tx_service is not None else None
+    )
+    if crypto is not None and hasattr(crypto, "get_channel_key"):
+        return crypto.get_channel_key(name) is not None
+    try:
+        base64.b64decode(key_b64)
+        return True
+    except (binascii.Error, ValueError, TypeError):
+        return False
 
 
 def _is_hex_only(s: str) -> bool:

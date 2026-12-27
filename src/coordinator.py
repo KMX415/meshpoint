@@ -582,7 +582,16 @@ class PipelineCoordinator:
 
     def _setup_channel_keys(self) -> None:
         for name, key in self._config.meshtastic.channel_keys.items():
-            self._crypto.add_channel_key(name, key)
+            try:
+                self._crypto.add_channel_key(name, key)
+            except (binascii.Error, ValueError, TypeError):
+                logger.warning(
+                    "Skipping Meshtastic channel '%s' due to invalid Base64 key; "
+                    "correct or remove meshtastic.channel_keys.%s in config and "
+                    "restart or save channels in the dashboard to re-enable it",
+                    name,
+                    name,
+                )
         for name, key in self._config.meshcore.channel_keys.items():
             key_b64 = base64.b64encode(binascii.unhexlify(key)).decode()
             self._crypto.add_channel_key(name, key_b64)
