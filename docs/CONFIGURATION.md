@@ -477,6 +477,22 @@ The default is `LongFast` (Meshtastic's standard public channel). Change it only
 - QR code and `https://meshtastic.org/e/#…` URL (Meshtastic app compatible)
 - Downloadable JSON via `GET /api/config/export`
 
+The QR code, link and JSON use the saved Meshtastic region, modem settings,
+frequency and hop limit. A standard frequency uses its one-based Meshtastic
+slot. Other in-band frequencies use an explicit MHz override. Custom modem
+settings include spreading factor, bandwidth and coding rate. If Meshpoint
+cannot represent the tuning, it withholds the export.
+
+For **EU_868**, check the frequency in MHz. The legacy gateway slot numbers
+start at a different frequency from Meshtastic's EU_868 slots. For example,
+standard EU_868 LongFast uses 869.525 MHz. Quick Deploy checks the actual
+frequency against the receiving radio's band before sharing it.
+
+Check **Transmit** in the preview before importing. The export enables TX
+only when native Meshtastic transmission is enabled and the preset supports
+it. MeshCore settings have no effect. Confirm the region, frequency and TX
+setting on the receiving radio after import.
+
 **Private channel keys are never exported.** The QR uses the standard Meshtastic default PSK only (`AQ==`), matching a public primary channel deployment. Scan with the Meshtastic mobile app (Android in-app scanner; iOS camera).
 
 ---

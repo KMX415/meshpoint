@@ -93,7 +93,7 @@ class RadioConfigEditCard {
                     <label class="cfg-field" data-freq-mhz-wrap>
                         <span class="cfg-field__label">Frequency (MHz)</span>
                         <input class="cfg-field__input" type="number"
-                               step="0.001" data-radio-freq>
+                               step="0.0001" data-radio-freq>
                     </label>
                     <label class="cfg-field" data-freq-slot-wrap style="display:none">
                         <span class="cfg-field__label">Slot (1 = lowest)</span>
@@ -134,7 +134,7 @@ class RadioConfigEditCard {
         this._regionEl.addEventListener('change', () => this._onRegionChange());
         this._slotEl.addEventListener('input', () => this._onSlotChange());
         this._freqEl.addEventListener('input', () => this._onFreqChange());
-        this._bwEl.addEventListener('change', () => this._onCustomBwChange());
+        this._bwEl.addEventListener('change', () => this._onBandwidthChange());
     }
 
     render(config) {
@@ -237,13 +237,10 @@ class RadioConfigEditCard {
 
     _onPresetChip(name) {
         this._setSelectedPreset(name);
-        // Slot math is driven by _slotBandwidth() which reads the live form
-        // state, so changing chips does not need to mutate this._initial
-        // (which is the immutable diff baseline used by _onSubmit).
-        this._syncSlotFromFreq();
+        this._onBandwidthChange();
     }
 
-    _onCustomBwChange() {
+    _onBandwidthChange() {
         if (this._currentMode() === 'slot') {
             // Slot mode: slot is the authoritative input. Keep it and
             // recompute the frequency at the new bandwidth, rather than
@@ -340,7 +337,7 @@ class RadioConfigEditCard {
         // saved, not the bandwidth that was loaded. Priority:
         //   1. Custom selected -> live <select> value (lets user preview slot
         //      moves while editing without losing the diff baseline);
-        //   2. named preset selected -> that preset's bandwidth_khz;
+        //   2. named preset selected -> that preset's bw_khz;
         //   3. nothing selected yet -> the loaded baseline.
         const sel = this._selectedPreset();
         if (sel === RadioConfigEditCard.CUSTOM_VALUE) {
@@ -348,7 +345,7 @@ class RadioConfigEditCard {
             if (Number.isFinite(bw)) return bw;
         } else if (sel) {
             const preset = this._presets.find((p) => p.name === sel);
-            if (preset && preset.bandwidth_khz) return Number(preset.bandwidth_khz);
+            if (preset?.bw_khz) return Number(preset.bw_khz);
         }
         return this._initial.bandwidth_khz;
     }
@@ -404,7 +401,9 @@ class RadioConfigEditCard {
             radioBody.preset = presetSel;
         }
 
-        if (Number.isFinite(freq) && freq !== this._initial.frequency_mhz) {
+        // A region-only save resets to its default, even if both regions
+        // have a slot at the same frequency (US 77 and MY_919 9).
+        if (Number.isFinite(freq) && (radioBody.region || freq !== this._initial.frequency_mhz)) {
             radioBody.frequency_mhz = freq;
         }
 
