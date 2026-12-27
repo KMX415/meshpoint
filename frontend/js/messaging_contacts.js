@@ -91,9 +91,21 @@ class MessagingContacts {
 
         const keyedConvos = [];
         const unmappedConvos = [];
+        const unavailable = [];
         for (const convo of otherBroadcastConvos) {
-            if (MessagingContacts.keyedChannelTitle(convo.node_id)) keyedConvos.push(convo);
+            const slot = /^broadcast:meshtastic:(\d+)$/.exec(convo.node_id);
+            if (slot) unavailable.push({ ...convo, node_name: 'Channel ' + slot[1] });
+            else if (MessagingContacts.keyedChannelTitle(convo.node_id)) keyedConvos.push(convo);
             else unmappedConvos.push(convo);
+        }
+
+        if (unavailable.length) {
+            const label = document.createElement('div');
+            label.className = 'msg-sidebar__section-label';
+            label.textContent = 'Unavailable channels';
+            label.title = 'History only. Check your Meshtastic channels in Settings.';
+            this._listEl.appendChild(label);
+            unavailable.forEach(convo => this._listEl.appendChild(this._buildConvoEl(convo)));
         }
 
         if (keyedConvos.length > 0) {
@@ -139,7 +151,7 @@ class MessagingContacts {
             });
         }
 
-        if (filteredChannels.length === 0 && keyedConvos.length === 0 && unmappedConvos.length === 0 && dmConvos.length === 0) {
+        if (filteredChannels.length === 0 && otherBroadcastConvos.length === 0 && dmConvos.length === 0) {
             this._listEl.innerHTML = '<div class="msg-chat__empty">No conversations yet</div>';
         }
     }
