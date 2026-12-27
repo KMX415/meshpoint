@@ -10,6 +10,7 @@ class QuickDeployCard {
         this._api = api;
         this._root = null;
         this._exportData = null;
+        this._renderId = 0;
     }
 
     mount(root) {
@@ -20,10 +21,16 @@ class QuickDeployCard {
                     <h3 class="cfg-card__title">Quick Deploy</h3>
                     <p class="cfg-card__hint">
                         Share public channel settings with field radios.
-                        Uses the standard Meshtastic default key only:
-                        private channel PSKs are never exported.
+                        Only the standard Meshtastic default key is shared.
+                        Private channel keys are never exported.
                     </p>
                 </header>
+                <p class="cfg-callout" role="note">
+                    <strong>Check TX on the receiving radio after import.</strong>
+                    If the radio has no region set, Meshtastic may enable TX even
+                    with a receive-only export. Changing regions can also update
+                    the radio’s default MQTT topic root.
+                </p>
                 <div class="cfg-quick-deploy">
                     <div class="cfg-quick-deploy__qr" data-qr-host>
                         <p class="cfg-quick-deploy__placeholder">Loading…</p>
@@ -51,26 +58,40 @@ class QuickDeployCard {
     }
 
     async render(_config) {
+        // A settings save can start another refresh before this one finishes.
+        const id = ++this._renderId;
+        this._exportData = null;
+        this._copyBtn.disabled = true;
+        this._downloadBtn.disabled = true;
+        this._qrHost.innerHTML = '';
+        this._metaEl.innerHTML = '';
         this._setStatus('pending', 'Loading export…');
         const data = await this._api.get('/api/config/export');
-        if (!data) {
-            this._setStatus('error', 'Could not load export.');
+        if (id !== this._renderId) return;
+        if (!data?.meshtastic_url) {
+            this._setStatus('error', this._api.lastError?.() || 'Could not load export.');
             return;
         }
-        this._exportData = data;
         this._paintMeta(data);
-        await this._paintQr(data.meshtastic_url);
-        this._copyBtn.disabled = !data.meshtastic_url;
+        const ready = await this._paintQr(data.meshtastic_url, id);
+        if (id !== this._renderId) return;
+        this._exportData = data;
+        this._copyBtn.disabled = false;
         this._downloadBtn.disabled = false;
-        this._setStatus('success', 'Ready: scan with Meshtastic app.');
+        this._setStatus('success', ready ? 'Scan with the Meshtastic app.' : 'Use Copy URL to share these settings.');
     }
 
     _paintMeta(data) {
         const rows = [
             ['Channel', data.channel_name],
             ['Preset', data.modem_preset_display || data.modem_preset],
+            ...(data.use_preset === false ? [
+                ['Modem', `SF${data.spreading_factor} · ${data.bandwidth_khz} kHz · CR ${data.coding_rate}`],
+            ] : []),
             ['Region', data.region],
             ['Frequency', data.frequency_mhz != null ? `${data.frequency_mhz} MHz` : 'n/a'],
+            ['Tuning', data.slot == null ? 'Frequency override' : `Slot ${data.slot}`],
+            ['Export TX', data.tx_enabled ? 'Enabled' : 'Disabled'],
             ['Hop limit', data.hop_limit],
         ];
         this._metaEl.innerHTML = rows.map(([k, v]) => `
@@ -81,33 +102,25 @@ class QuickDeployCard {
         `).join('');
     }
 
-    async _paintQr(url) {
-        if (!url) {
-            this._qrHost.innerHTML = '<p class="cfg-quick-deploy__placeholder">No URL</p>';
-            return;
-        }
+    async _paintQr(url, id) {
         if (typeof window.QRCode === 'undefined') {
             this._qrHost.innerHTML = `
                 <p class="cfg-quick-deploy__url">${this._api.escape(url)}</p>
                 <p class="cfg-quick-deploy__placeholder">QR library unavailable: use Copy URL.</p>
             `;
-            return;
+            return false;
         }
         this._qrHost.innerHTML = '<canvas data-qr-canvas></canvas>';
         const canvas = this._qrHost.querySelector('[data-qr-canvas]');
         try {
-            const root = getComputedStyle(document.documentElement);
-            await window.QRCode.toCanvas(canvas, url, {
-                width: 220,
-                margin: 1,
-                color: {
-                    dark: root.getPropertyValue('--text-primary').trim() || '#e2e8f0',
-                    light: root.getPropertyValue('--bg-primary').trim() || '#0a0e17',
-                },
-            });
+            // Keep dark modules and a clear border even on dark or custom themes.
+            await window.QRCode.toCanvas(canvas, url, { width: 220, margin: 4 });
+            return true;
         } catch (e) {
+            if (id !== this._renderId) return false;
             console.error('QR render failed:', e);
-            this._qrHost.innerHTML = `<p class="cfg-quick-deploy__placeholder">QR render failed.</p>`;
+            this._qrHost.innerHTML = '<p class="cfg-quick-deploy__placeholder">QR render failed.</p>';
+            return false;
         }
     }
 

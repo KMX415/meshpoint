@@ -437,8 +437,10 @@ async def export_quick_deploy():
         raise HTTPException(503, "Config not loaded")
     try:
         return build_quick_deploy_export(_config)
-    except ValueError as exc:
-        raise HTTPException(500, str(exc)) from exc
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise HTTPException(
+            422, "Quick Deploy cannot export these radio settings. Check the region, frequency and modem."
+        ) from exc
 
 
 class RelaySettingsUpdate(BaseModel):

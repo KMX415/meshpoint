@@ -13,6 +13,7 @@ Credit: javastraat/meshpoint ``77cdaa2`` + ``dc3fc0a``.
 
 from __future__ import annotations
 
+import math
 from typing import Optional
 
 from src.radio.additional_regions import ADDITIONAL_REGIONS
@@ -65,6 +66,21 @@ def _preset_hash_name(modem_preset: Optional[str], use_preset: bool) -> str:
     if not use_preset:
         return _CUSTOM_HASH_NAME
     return _PRESET_HASH_NAME.get(modem_preset or "", _PRESET_HASH_NAME_FALLBACK)
+
+
+def slot_for_frequency(region: str, frequency_mhz: float, bandwidth_khz: float) -> int | None:
+    """Return a one-based Meshtastic slot, or None for in-band off-grid tuning."""
+    band = _REGION_BAND_MHZ.get(region)
+    if not band:
+        raise ValueError("Unsupported Meshtastic region")
+    low, high = band
+    width = bandwidth_khz / 1000
+    if not (width > 0 and low + width / 2 <= frequency_mhz <= high - width / 2):
+        raise ValueError("Channel does not fit the Meshtastic region")
+    slot = round((frequency_mhz - low) / width + 0.5)
+    center = low + (slot - 0.5) * width
+    # Do not snap a custom frequency to the nearest slot.
+    return slot if math.isclose(center, frequency_mhz, rel_tol=0, abs_tol=1e-9) else None
 
 
 def resolve_frequency_mhz(
