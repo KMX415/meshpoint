@@ -72,7 +72,7 @@ class MessagingPanel {
             btn.title = this._monitorMode
                 ? 'Monitor ON: showing overheard DMs'
                 : 'Monitor: show overheard DMs';
-            this._contacts.load(this._monitorMode);
+            this._loadInitialConversations();
         });
 
         panel.querySelectorAll('.msg-protocol-toggle__btn').forEach(btn => {
@@ -119,6 +119,7 @@ class MessagingPanel {
 
     async _loadInitialConversations() {
         await this._contacts.load(this._monitorMode);
+        this._chat?.updateTransmitState();
         this._syncSidebarBadge();
     }
 
@@ -178,25 +179,17 @@ class MessagingPanel {
     }
 
     async _onSendMessage(text, convo) {
-        if (!this.canSend(convo)) return;
-        const isBroadcast = convo.is_broadcast || (convo.node_id || '').startsWith('broadcast:');
-        const destination = isBroadcast ? 'broadcast' : convo.node_id;
-
-        // Keyed conversations (same PSK, different remote channel name)
-        // encode key index + remote hash in node_id; echo that hash on TX.
-        const keyedMatch = (convo.node_id || '').match(/:keyed:(\d+):0x([0-9a-f]+)$/i);
-        const channel = keyedMatch ? parseInt(keyedMatch[1], 10) : (convo.channel || 0);
+        const route = this._sendRoute(convo);
+        if (!route) return;
 
         const tempMsg = this._chat.addOptimisticMessage(text, convo.protocol);
 
         try {
             const body = {
                 text: text,
-                destination: destination,
-                protocol: convo.protocol || 'meshtastic',
-                channel: channel,
+                protocol: convo.protocol,
+                ...route,
             };
-            if (keyedMatch) body.echo_hash = parseInt(keyedMatch[2], 16);
 
             const res = await fetch('/api/messages/send', {
                 method: 'POST',
@@ -303,15 +296,39 @@ class MessagingPanel {
     }
 
     canSend(target) {
-        if (window.meshpointReadOnly || !target || target.node_id?.includes(':unmapped:')) return false;
+        return this._sendRoute(target) !== null;
+    }
+
+    meshtasticChannel(slot) {
+        return this._contacts?._channels.find(ch =>
+            ch.protocol === 'meshtastic' && ch.channel === slot);
+    }
+
+    _sendRoute(target) {
+        if (window.meshpointReadOnly || !target || target.node_id?.includes(':unmapped:')) return null;
+        const id = target.node_id || '';
+        const broadcast = target.is_broadcast || id.startsWith('broadcast:');
+        const destination = broadcast ? 'broadcast' : target.node_id;
+        if (target.protocol === 'meshcore') {
+            const mc = this._txStatus?.meshcore;
+            return mc?.enabled === true && mc.connected === true
+                ? { destination, channel: target.channel ?? 0 } : null;
+        }
+        if (target.protocol !== 'meshtastic') return null;
         const mt = this._txStatus?.meshtastic;
-        const mc = this._txStatus?.meshcore;
-        if (target.protocol === 'meshcore') return mc?.enabled === true && mc.connected === true;
-        if (target.protocol !== 'meshtastic') return false;
-        if (mt?.enabled === true && mt.node_id) return true;
         // Serial sticks can still serve direct messages without a concentrator.
-        return !!target.node_id && !target.is_broadcast && !target.node_id.startsWith('broadcast:') &&
-            mt?.serial_dm === true;
+        const serialDM = id && !broadcast && mt?.serial_dm === true;
+        if (!serialDM && !(mt?.enabled === true && mt.node_id)) return null;
+        if (!broadcast) return { destination, channel: target.channel ?? 0 };
+
+        // History rows may have no channel field. Never substitute the public
+        // channel for a missing slot, even when replying from a notification.
+        const keyed = /^broadcast:meshtastic:keyed:(\d+):0x([0-9a-f]{2})$/i.exec(id);
+        const match = keyed || /^broadcast:meshtastic:(\d+)$/.exec(id);
+        if (!match) return null;
+        const channel = Number(match[1]);
+        if (!this.meshtasticChannel(channel)) return null;
+        return keyed ? { destination, channel, echo_hash: parseInt(keyed[2], 16) } : { destination, channel };
     }
 
     canStartConversation() {

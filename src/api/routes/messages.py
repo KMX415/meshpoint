@@ -17,6 +17,7 @@ from src.api.auth.dependencies import require_admin
 from src.api.auth.jwt_session import SessionClaims
 from src.api.message_name_resolver import MessageNameResolver
 from src.config import AppConfig
+from src.decode.crypto_service import CryptoService
 from src.storage.message_repository import (
     BROADCAST_NODE_MC,
     BROADCAST_NODE_MT,
@@ -254,9 +255,12 @@ async def get_channels():
     ]
 
     if _config:
-        for i, (name, _key) in enumerate(
+        for i, (name, key_b64) in enumerate(
             _config.meshtastic.channel_keys.items(), start=1
         ):
+            # Skip after numbering so the selector and replies keep the same slots.
+            if not _is_meshtastic_channel_available(name, key_b64):
+                continue
             channels.append({
                 "protocol": "meshtastic",
                 "channel": i,
@@ -352,6 +356,18 @@ async def get_status(include_name: bool = True):
             mc_status["companion_name"] = radio.name
 
     return {"meshtastic": mt_status, "meshcore": mc_status}
+
+
+def _is_meshtastic_channel_available(name: str, key_b64: str) -> bool:
+    """Use loaded Meshtastic keys, or the same strict decoder on receive-only gateways."""
+    crypto = getattr(_tx_service, "_crypto", None)
+    if crypto is not None:
+        return crypto.get_channel_key(name) is not None
+    try:
+        CryptoService.decode_channel_psk(key_b64)
+        return True
+    except ValueError:
+        return False
 
 
 def _is_hex_only(s: str) -> bool:
