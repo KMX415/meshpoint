@@ -156,6 +156,19 @@ def test_only_explicit_native_tx_opt_in_and_zero_hops(enabled):
     assert not lora.override_duty_cycle and lora.tx_power == 0
 
 
+@pytest.mark.parametrize("enabled", [False, True])
+def test_import_warning_stays_out_of_the_radio_payload(enabled):
+    cfg = AppConfig(transmit=TransmitConfig(enabled=enabled))
+    payload = build_quick_deploy_export(cfg)
+    assert "no region set" in payload["note"]
+    assert "may enable TX" in payload["note"]
+    assert "default MQTT topic root" in payload["note"]
+    channel_set = decode(payload)
+    assert channel_set.lora_config.tx_enabled is enabled
+    assert {field.name for field, _ in channel_set.ListFields()} == {"settings", "lora_config"}
+    assert channel_set.settings[0].name == payload["channel_name"]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("invalid", [
     {"region": "UNSET"}, {"region": "EU_433"}, {"region": "unknown"},

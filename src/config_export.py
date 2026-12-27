@@ -95,7 +95,10 @@ def build_quick_deploy_export(cfg: AppConfig) -> dict:
         "device_name": cfg.device.device_name,
         "note": (
             "Public default channel only (standard Meshtastic PSK). "
-            "Private channel keys from this Meshpoint are not exported."
+            "Private channel keys from this Meshpoint are not exported. "
+            "Check TX on the receiving radio after import. If the radio has no region set, "
+            "Meshtastic may enable TX even when the export disables it. "
+            "Changing regions can also update the radio's default MQTT topic root."
         ),
     }
     _assert_no_secrets(payload)

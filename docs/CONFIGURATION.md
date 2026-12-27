@@ -488,10 +488,18 @@ start at a different frequency from Meshtastic's EU_868 slots. For example,
 standard EU_868 LongFast uses 869.525 MHz. Quick Deploy checks the actual
 frequency against the receiving radio's band before sharing it.
 
-Check **Transmit** in the preview before importing. The export enables TX
-only when native Meshtastic transmission is enabled and the preset supports
-it. MeshCore settings have no effect. Confirm the region, frequency and TX
-setting on the receiving radio after import.
+**Export TX** shows what the QR code requests. It is enabled only when
+native Meshtastic transmission is enabled and the preset supports it.
+MeshCore settings have no effect.
+
+**If a radio must stay receive-only, do not use Quick Deploy to set its
+first region.** Some Meshtastic firmware enables TX when the region changes
+from unset, even if the QR code requests TX off. After import, check the
+region, slot or frequency, modem settings and TX on the receiving radio.
+
+Changing regions can also update the radio's default MQTT topic root,
+even when MQTT is disabled. If you use MQTT, check the topic before
+publishing. Quick Deploy does not include broker settings in the QR code.
 
 **Private channel keys are never exported.** The QR uses the standard Meshtastic default PSK only (`AQ==`), matching a public primary channel deployment. Scan with the Meshtastic mobile app (Android in-app scanner; iOS camera).
 

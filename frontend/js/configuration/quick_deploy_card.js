@@ -21,10 +21,16 @@ class QuickDeployCard {
                     <h3 class="cfg-card__title">Quick Deploy</h3>
                     <p class="cfg-card__hint">
                         Share public channel settings with field radios.
-                        Uses the standard Meshtastic default key only:
-                        private channel PSKs are never exported.
+                        Only the standard Meshtastic default key is shared.
+                        Private channel keys are never exported.
                     </p>
                 </header>
+                <p class="cfg-callout" role="note">
+                    <strong>Check TX on the receiving radio after import.</strong>
+                    If the radio has no region set, Meshtastic may enable TX even
+                    with a receive-only export. Changing regions can also update
+                    the radio’s default MQTT topic root.
+                </p>
                 <div class="cfg-quick-deploy">
                     <div class="cfg-quick-deploy__qr" data-qr-host>
                         <p class="cfg-quick-deploy__placeholder">Loading…</p>
@@ -85,7 +91,7 @@ class QuickDeployCard {
             ['Region', data.region],
             ['Frequency', data.frequency_mhz != null ? `${data.frequency_mhz} MHz` : 'n/a'],
             ['Tuning', data.slot == null ? 'Frequency override' : `Slot ${data.slot}`],
-            ['Transmit', data.tx_enabled ? 'Enabled' : 'Disabled'],
+            ['Export TX', data.tx_enabled ? 'Enabled' : 'Disabled'],
             ['Hop limit', data.hop_limit],
         ];
         this._metaEl.innerHTML = rows.map(([k, v]) => `

@@ -40,6 +40,28 @@ test('preview identifies custom RF settings, slot and native TX state', async ()
     assert.equal(card._downloadBtn.disabled, false);
 });
 
+test('receiver warning precedes the QR and stays visible with either TX state or URL fallback', async t => {
+    let result = sample;
+    const card = setup(async () => result);
+    window.QRCode = { toCanvas() {} };
+    t.after(() => { delete window.QRCode; });
+    card._qrHost.querySelector = () => ({});
+    await card.render();
+    assert.match(card._qrHost.innerHTML, /canvas/);
+    assert.match(card._metaEl.innerHTML, /Export TX[\s\S]*Disabled/);
+    const beforeQr = card._root.innerHTML.split('data-qr-host')[0];
+    assert.match(beforeQr, /no region set[\s\S]*may enable TX/);
+    assert.match(beforeQr, /default MQTT topic root/);
+
+    delete window.QRCode;
+    result = { ...sample, tx_enabled: true };
+    await card.render();
+    assert.match(card._metaEl.innerHTML, /Export TX[\s\S]*Enabled/);
+    assert.ok(card._qrHost.innerHTML.includes(sample.meshtastic_url));
+    assert.ok(card._root.innerHTML.startsWith(beforeQr));
+    assert.equal(card._copyBtn.disabled, false);
+});
+
 test('a failed refresh clears the last export and disables both actions', async () => {
     let result = sample;
     const card = setup(async () => result);
