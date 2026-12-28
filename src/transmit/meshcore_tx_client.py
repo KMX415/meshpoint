@@ -590,6 +590,7 @@ class MeshCoreTxClient:
 
     async def sync_channels(
         self, channel_keys: dict, *, verify: bool = False, clear_extras: bool = True,
+        read_only: bool = False,
     ) -> None:
         """Sync configured channels to the companion device."""
         # Invalidate before waiting for the lock. A superseded sync must never
@@ -604,21 +605,31 @@ class MeshCoreTxClient:
                 raise RuntimeError('MeshCore disconnected')
             logger.debug("sync_channels: not connected, skipping")
             return
+        companion = self._mc
+
+        def current():
+            return revision == self._channel_revision and self.connected and self._mc is companion
+
         async with self._cmd_lock:
-            if not self.connected or self._mc is None:
+            if not current():
                 if verify:
-                    raise RuntimeError('MeshCore disconnected')
+                    raise RuntimeError("MeshCore connection or channel configuration changed")
                 return
             await self._pause_auto_fetch()
             try:
-                companion = self._mc
+                if not current():
+                    if verify:
+                        raise RuntimeError("MeshCore connection or channel configuration changed")
+                    return
                 verified = await MeshcoreChannelSync(companion).sync(
-                    channel_keys, verify=verify, clear_extras=clear_extras,
+                    channel_keys, verify=verify, clear_extras=clear_extras, read_only=read_only,
                 )
             finally:
-                await self._resume_auto_fetch()
-            await self._run_post_command()
-            if revision == self._channel_revision and self.connected and self._mc is companion:
+                if self._mc is companion:
+                    await self._resume_auto_fetch()
+            if self._mc is companion:
+                await self._run_post_command()
+            if current():
                 self._verified_companion = companion
                 self._verified_channels = verified
             elif verify:

@@ -1,13 +1,4 @@
-"""Tests for the on-USB-connect companion_name re-apply helper.
-
-The helper (``_reapply_companion_name`` in ``src.api.server``) runs
-right after ``sync_channels`` whenever the MeshCore USB capture
-source successfully (re)connects. It re-applies whatever
-``meshcore.companion_name`` is configured in ``local.yaml`` so a
-freshly-flashed companion or a hot-swap lands on the configured
-name without a manual dashboard re-save -- the same shape as how
-``sync_channels`` keeps user channel keys consistent.
-"""
+"""Name reapplication on an established MeshCore companion reconnect."""
 
 from __future__ import annotations
 

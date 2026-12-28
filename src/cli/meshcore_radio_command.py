@@ -58,6 +58,7 @@ def run_meshcore_radio(args: argparse.Namespace) -> None:
         print("  Connect a device or specify --port manually.")
         sys.exit(1)
 
+    _check_port(port)
     _stop_service()
 
     print()
@@ -100,6 +101,16 @@ def _persistent_pin(mc_usb: dict) -> str | None:
     """Honor a persistent USB pin even when auto-detect is also enabled."""
     port = mc_usb.get("serial_port")
     return port if isinstance(port, str) and port.startswith(_PERSISTENT_PORTS) else None
+
+
+def _check_port(port: str) -> None:
+    """Recheck after a pause or user prompt, including explicit and pinned paths."""
+    from src.capture.meshcore_usb_detect import serial_port_available
+    from src.cli.hardware_detect import meshcore_exclusions
+
+    excluded = meshcore_exclusions()
+    if excluded is None or not serial_port_available(port, excluded):
+        sys.exit("  MeshCore port is reserved or could not be verified. Check USB assignments.")
 
 
 def _auto_detect_port() -> str | None:
@@ -173,6 +184,7 @@ def _prompt_reboot_or_restart() -> None:
 
 def _show_current(port: str) -> None:
     """Query and display the companion's current radio settings."""
+    _check_port(port)
     status = query_radio(port)
     if status:
         model_str = f" ({status.model})" if status.model else ""
@@ -224,6 +236,7 @@ def _configure_preset(port: str, region_key: str) -> None:
     preset = REGION_PRESETS[region_key]
     print(f"  Applying {region_key} preset: {preset.label}")
 
+    _check_port(port)
     ok = configure_radio(
         port,
         preset.frequency_mhz,
@@ -250,13 +263,14 @@ def _configure_custom(port: str) -> None:
 
     print(f"  Setting radio to {freq} MHz / BW{bw} / SF{sf} / CR{cr}...")
 
+    _check_port(port)
     ok = configure_radio(port, freq, bw, sf, cr)
     if not ok:
         print("  Failed to configure radio. Check the device and retry.")
         sys.exit(1)
 
 
-def _reboot_and_redetect(original_port: str) -> str:
+def _reboot_and_redetect(original_port: str) -> str | None:
     """Wait for companion reboot, then re-detect the port path.
 
     We deliberately do NOT verify the new config here. Verification
@@ -277,8 +291,8 @@ def _reboot_and_redetect(original_port: str) -> str:
 
     new_port = _auto_detect_port()
     if not new_port:
-        print(f"  Device not found after reboot. Keeping port {original_port}.")
-        new_port = original_port
+        print("  No eligible USB device after reboot. Keeping the saved settings.")
+        return None
 
     if new_port != original_port:
         # The kernel often assigns a different /dev/tty* number while the
