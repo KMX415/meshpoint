@@ -40,20 +40,39 @@ class TestNodePlatformMeshParticipantGuards(unittest.TestCase):
                 self.assertIsNone(_build_nodeinfo_broadcaster(config, tx))
         self.assertIsNotNone(_build_nodeinfo_broadcaster(_gateway_config(), tx))
 
-    def test_unchecked_remote_pull_cannot_bypass_wismesh_update_guard(self):
+    def test_remote_updates_never_run_on_any_platform(self):
         import asyncio
-        from src.api.upstream_client import UpstreamClient
+        import json
+        from unittest.mock import AsyncMock
+        from src.api.server import _build_upstream
+        from src.models.device_identity import DeviceIdentity
 
-        request = {"command_id": "update", "action": "apply_update", "confirm": True}
-        with patch("src.api.upstream_client.execute_apply_update", return_value={}) as update:
-            guarded = UpstreamClient._build_command_handler(wismesh=True)
-            result = asyncio.run(guarded.handle(request))
-            self.assertEqual(result["status"], "error")
-            self.assertIn("dashboard", result["data"]["error"])
-            update.assert_not_called()
-            ordinary = UpstreamClient._build_command_handler()
-            self.assertEqual(asyncio.run(ordinary.handle(request))["status"], "success")
-            update.assert_called_once_with({})
+        async def run(config):
+            config.device.device_id = "test-only"
+            config.upstream.enabled = True
+            config.upstream.url = "wss://example.invalid"
+            config.upstream.auth_token = "synthetic"
+            client = _build_upstream(config, DeviceIdentity(device_id="test-only"), MagicMock())
+            request = {"type": "command", "action": "apply_update", "command_id": "test", "confirm": True}
+            ws = AsyncMock()
+            ws.recv.side_effect = [json.dumps(request), EOFError()]
+            with (
+                patch("src.api.upstream_client._DirectConnection") as connect,
+                patch("src.remote.command_handler.CommandHandler.handle") as dispatch,
+                patch("src.remote.executors.execute_apply_update") as update,
+            ):
+                connect.return_value.__aenter__.return_value = ws
+                client._running = True
+                with self.assertRaises(EOFError):
+                    await asyncio.wait_for(client._connect_and_run(), timeout=2)
+                dispatch.assert_not_called()
+                update.assert_not_called()
+                ws.send.assert_awaited_once()
+                self.assertEqual(json.loads(ws.send.await_args.args[0])["type"], "register")
+
+        for config in (_node_config(), _gateway_config()):
+            with self.subTest(platform=config.device.platform):
+                asyncio.run(run(config))
 
     def test_bootstrap_pki_skipped_on_node(self):
         coord = MagicMock()

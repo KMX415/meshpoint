@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -37,8 +38,19 @@ def build_upstream_status(upstream) -> dict:
     stays a ``local.yaml`` / wizard concern, not a dashboard toggle.
     """
     token = (upstream.auth_token or "").strip()
+    # Config is visible to viewers. Keep custom paths and query parameters
+    # out of both the read response and the save confirmation.
+    try:
+        parsed = urlsplit(upstream.url)
+        redacted = (
+            not parsed.hostname or parsed.username is not None
+            or parsed.path not in ("", "/") or bool(parsed.query or parsed.fragment)
+        )
+    except (TypeError, ValueError):
+        redacted = True
     return {
-        "url": upstream.url,
+        "url": "" if redacted else upstream.url,
+        **({"url_redacted": True} if redacted else {}),
         "reconnect_interval_seconds": upstream.reconnect_interval_seconds,
         "buffer_max_size": upstream.buffer_max_size,
         "auth_token_set": bool(token),
@@ -46,9 +58,9 @@ def build_upstream_status(upstream) -> dict:
 
 
 class UpstreamUpdate(BaseModel):
-    url: str = "wss://api.meshradar.io"
-    reconnect_interval_seconds: int = Field(10, ge=1, le=3600)
-    buffer_max_size: int = Field(5000, ge=100, le=100_000)
+    url: str | None = None
+    reconnect_interval_seconds: int | None = Field(None, ge=1, le=3600)
+    buffer_max_size: int | None = Field(None, ge=100, le=100_000)
     auth_token: str | None = None
     auth_token_unchanged: bool = True
 
@@ -63,43 +75,54 @@ async def update_upstream(
     if _config is None:
         raise HTTPException(503, "Config not loaded")
 
-    url = req.url.strip()
-    if not url.startswith(("ws://", "wss://")):
-        raise HTTPException(400, "Upstream URL must start with ws:// or wss://")
+    current = _config.upstream
+    url = current.url if req.url is None else req.url.strip()
+    try:
+        target = urlsplit(url)
+        if (target.scheme != "wss" or not target.hostname or target.username is not None
+                or target.fragment or target.port == 0):
+            raise ValueError
+    except ValueError as exc:
+        raise HTTPException(400, "Use a secure wss:// address without login details") from exc
+    try:
+        prior = urlsplit(current.url)
+        changed_origin = (prior.scheme, prior.hostname, prior.port or 443) != (
+            target.scheme, target.hostname, target.port or 443
+        )
+    except (TypeError, ValueError):
+        # Repairing a malformed saved URL also requires an explicit key.
+        changed_origin = True
+    if changed_origin and current.auth_token and (
+        req.auth_token_unchanged or req.auth_token is None
+    ):
+        raise HTTPException(400, "Enter the key for the new server before switching")
 
-    updates: dict = {
-        "url": url,
-        "reconnect_interval_seconds": req.reconnect_interval_seconds,
-        "buffer_max_size": req.buffer_max_size,
-    }
+    updates = {"url": url}
+    if req.reconnect_interval_seconds is not None:
+        updates["reconnect_interval_seconds"] = req.reconnect_interval_seconds
+    if req.buffer_max_size is not None:
+        updates["buffer_max_size"] = req.buffer_max_size
 
     if not req.auth_token_unchanged and req.auth_token is not None:
         token = req.auth_token.strip()
-        if _config.upstream.enabled and not token:
-            raise HTTPException(
-                400,
-                "API key is required while Meshradar uplink is enabled",
-            )
-        updates["auth_token"] = token or None
+        if not token:
+            raise HTTPException(400, "An API key is required for Meshpoint activation")
+        updates["auth_token"] = token
 
     with audit.timed_action(
         user=_claims.subject,
         action="config.upstream_update",
-        params={"url": url},
+        params={"transport": url.split(":", 1)[0]},
     ):
-        upstream = _config.upstream
-        upstream.url = updates["url"]
-        upstream.reconnect_interval_seconds = updates["reconnect_interval_seconds"]
-        upstream.buffer_max_size = updates["buffer_max_size"]
-        if "auth_token" in updates:
-            upstream.auth_token = updates["auth_token"]
-
         try:
             save_section_to_yaml("upstream", updates)
         except PermissionError as exc:
             raise HTTPException(403, str(exc)) from exc
+        upstream = _config.upstream
+        for name, value in updates.items():
+            setattr(upstream, name, value)
 
-    logger.info("Upstream config updated: url=%s", url)
+    logger.info("Upstream config updated, restart required")
 
     return {
         "saved": True,

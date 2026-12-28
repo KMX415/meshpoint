@@ -17,11 +17,15 @@ import asyncio
 import json
 import logging
 import os
+import re
 import struct
 import time
+from contextlib import suppress
 from dataclasses import replace
 from typing import AsyncIterator, Optional
+from weakref import WeakSet
 
+from src.api.public_advert import candidate_after
 from src.capture.base import CaptureSource
 from src.capture.meshcore_serial import serial_identity
 from src.models.packet import Protocol, RawCapture
@@ -46,6 +50,117 @@ _RECONNECT_MAX_DELAY_SECONDS = 60
 # new USB devices without repeatedly opening an unrelated, unchanged tty.
 _DISCOVERY_ATTEMPTS = 5
 _DISCOVERY_TIMEOUT_SECONDS = 5.0
+
+
+def _public_serial_target(port: str) -> str | None:
+    """Keep alias resolution local to reporting, independent of capture health."""
+    try:
+        target = os.path.realpath(port) if os.name == "posix" else port
+        if re.fullmatch(r"/dev/tty(?:USB|ACM)[0-9]+|COM[0-9]+", target):
+            return target
+    except (OSError, TypeError, ValueError):
+        pass
+    return None
+
+
+class _PublicLogSession:
+    """Observe one clean SDK serial session before asynchronous event dispatch."""
+
+    _used = WeakSet()
+
+    def __init__(self, source):
+        from meshcore import MeshCore
+        from meshcore.serial_cx import SerialConnection
+
+        self.source = source
+        self.mc = source._meshcore
+        self.cx = cx = self.mc.connection_manager.connection
+        if (
+            type(self.mc) is not MeshCore
+            or not isinstance(cx, SerialConnection)  # includes our CP210x subclass
+            or cx in self._used
+            or cx.header or cx.inframe or cx.frame_expected_size
+            or cx.reader is not self.mc._reader
+            or not callable(cx.reader.handle_rx)
+            or not callable(cx._disconnect_callback)
+            or not callable(cx.set_reader)
+            or not callable(cx.set_disconnect_callback)
+        ):
+            raise ValueError("No clean serial reader")
+        # Compare against the pre-open target even when attaching the observer
+        # later. A stable by-id alias can point elsewhere during a handshake.
+        self.target = source._public_target
+        if self.target is None:
+            raise ValueError("Unsupported serial port")
+        self.transport = cx.transport
+        self.serial = self.transport.serial
+        self.reader = cx.reader
+        self.disconnect = cx._disconnect_callback
+        self.loss_hook = self._loss
+        self.started = int(time.time())
+        if not self._live():
+            raise ValueError("Inactive serial connection")
+        self._used.add(cx)
+
+    def attach(self):
+        self.cx.set_reader(self)
+        self.cx.set_disconnect_callback(self.loss_hook)
+
+    def _live(self):
+        s, c, t = self.source, self.cx, self.transport
+        return (
+            s.connection_type == "serial" and s.is_running and s.connected
+            and s._meshcore is self.mc and self.mc.is_connected
+            and self.mc.connection_manager.connection is c
+            and self.mc.connection_manager.auto_reconnect is False
+            and c.transport is t and not t.is_closing()
+            and c._connected_event.is_set()
+            and t.serial is self.serial and self.serial.is_open
+            and s._resolved_port == c.port == self.serial.port
+            and (s._configured_port == c.port
+                 or (s._configured_port in (None, "") and s._auto_detect is True))
+            and self.target == s._public_target == _public_serial_target(c.port)
+        )
+
+    def active(self) -> bool:
+        if self.source._public_session is not self:
+            return False
+        try:
+            if (self.cx.reader is self and self.cx._disconnect_callback is self.loss_hook
+                    and self._live()):
+                return True
+        except Exception:
+            pass
+        self.detach()
+        return False
+
+    def detach(self):
+        if self.source._public_session is self:
+            self.source._public_session = None
+        # Revoke before restoring SDK callbacks. Never replace someone else's hook.
+        with suppress(Exception):
+            if self.cx.reader is self:
+                self.cx.set_reader(self.reader)
+        with suppress(Exception):
+            if self.cx._disconnect_callback is self.loss_hook:
+                self.cx.set_disconnect_callback(self.disconnect)
+
+    def _loss(self, *args, **kwargs):
+        self.detach()
+        return self.disconnect(*args, **kwargs)
+
+    def handle_rx(self, data):
+        # The SDK calls this synchronously and schedules the returned coroutine.
+        # Always delegate exactly once, even when publication is unavailable.
+        try:
+            if (self.active() and self.cx.inframe is data
+                    and self.cx.header == b">" + len(data).to_bytes(2, "little")
+                    and self.cx.frame_expected_size == len(data)
+                    and candidate_after(data, self.started)):
+                self.source._public_log_callback(self, bytes(data))
+        except Exception:
+            self.detach()
+        return self.reader.handle_rx(data)
 
 
 class MeshcoreUsbCaptureSource(CaptureSource):
@@ -102,6 +217,9 @@ class MeshcoreUsbCaptureSource(CaptureSource):
         self._on_connected_callback = None
         self._connected_task: Optional[asyncio.Task] = None
         self._rx_log_callback = None
+        self._public_log_callback = None
+        self._public_session = None
+        self._public_target = None
         self._recent_raw_adverts = {}
         self._ack_callback = None
         self._command_lock = asyncio.Lock()
@@ -128,6 +246,7 @@ class MeshcoreUsbCaptureSource(CaptureSource):
     async def start(self) -> None:
         if self._running:
             return
+        self._retire_public_session()
         if self.connection_type == "serial" and not (self._configured_port or self._auto_detect):
             return
 
@@ -161,6 +280,7 @@ class MeshcoreUsbCaptureSource(CaptureSource):
         )
 
     async def stop(self) -> None:
+        self._retire_public_session()
         self._running = False
         if self._reconnect_task:
             self._reconnect_task.cancel()
@@ -242,6 +362,7 @@ class MeshcoreUsbCaptureSource(CaptureSource):
             pulse_dtr_reset(port, baud)
 
     async def _connect(self, port: str, *, discovering: bool = False) -> None:
+        self._retire_public_session()
         connection = None
         try:
             from meshcore import MeshCore, EventType
@@ -255,6 +376,7 @@ class MeshcoreUsbCaptureSource(CaptureSource):
             else:
                 if not self.port_available(port):
                     return
+                self._public_target = _public_serial_target(port)
                 connection = create_serial_connection(
                     port, self._baud_rate, compatibility=self._serial_compatibility,
                 )
@@ -309,6 +431,7 @@ class MeshcoreUsbCaptureSource(CaptureSource):
             self._serial_identity = identity
             self._radio_recovery_key = None
             self._connected = True
+            self._attach_public_session()
             logger.info(
                 "MeshCore USB source started on %s @ %d baud",
                 port, self._baud_rate,
@@ -344,6 +467,8 @@ class MeshcoreUsbCaptureSource(CaptureSource):
                     logger.debug("MeshCore discovery transport cleanup failed", exc_info=True)
 
     async def _disconnect(self) -> None:
+        self._retire_public_session()
+        self._public_target = None
         self._connected = False
         task, self._connected_task = self._connected_task, None
         if task is not None and task is not asyncio.current_task():
@@ -432,6 +557,7 @@ class MeshcoreUsbCaptureSource(CaptureSource):
         timeouts must not leave the source marked connected for minutes.
         Credit: javastraat/meshpoint b04e91c / c1bc3b8
         """
+        self._retire_public_session()
         if self._reconnect_in_progress or (self._reconnect_task and not self._reconnect_task.done()):
             logger.debug(
                 "MeshCore USB: %s -- reconnect already in progress, skipping",
@@ -675,6 +801,29 @@ class MeshcoreUsbCaptureSource(CaptureSource):
     def set_connected_callback(self, callback) -> None:
         """Register a coroutine called after every successful connection."""
         self._on_connected_callback = callback
+
+    def set_public_log_callback(self, callback) -> None:
+        """Observe original serial records synchronously, independent of feedback."""
+        if callback is self._public_log_callback:
+            return
+        self._retire_public_session()
+        self._public_log_callback = callback
+        self._attach_public_session()
+
+    def _retire_public_session(self) -> None:
+        if self._public_session is not None:
+            self._public_session.detach()
+
+    def _attach_public_session(self) -> None:
+        if not (self._public_log_callback and self.connected and self.connection_type == "serial"):
+            return
+        try:
+            self._public_session = _PublicLogSession(self)
+            self._public_session.attach()
+        except Exception:
+            # Unsupported SDKs and partial startup frames remain local. Don't
+            # probe, reset or reconnect a working radio to enable uploads.
+            self._retire_public_session()
 
     def set_rx_log_callback(self, callback) -> None:
         """Observe RF logs without replacing normal packet capture."""

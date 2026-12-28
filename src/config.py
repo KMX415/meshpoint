@@ -11,6 +11,7 @@ from typing import Optional
 
 import yaml
 
+from src.provisioned_identity import provisioned_device_id
 from src.version import __version__
 from src.radio.additional_regions import ADDITIONAL_REGIONS, validate_frequency
 
@@ -470,6 +471,16 @@ class AppConfig:
     metrics: MetricsConfig = field(default_factory=MetricsConfig)
     mqtt_secondary: MqttConfig = field(default_factory=secondary_mqtt_defaults)
 
+    def __post_init__(self) -> None:
+        # Runtime only. Do not serialize this or feed it into radio ID derivation.
+        self._provisioned_id: str | None = None
+        self._provisioned_path: Path | None = None
+
+    @property
+    def reporting_device_id(self) -> str | None:
+        configured = self.device.device_id
+        return self._provisioned_id if configured is None else configured
+
 
 def _resolve_radio_frequency(radio: "RadioConfig", channel_name: str = "LongFast") -> None:
     """Resolve radio.frequency_mhz at startup.
@@ -649,6 +660,9 @@ def _apply_yaml(cfg: AppConfig, path: Path) -> None:
     if serial_devices is not None:
         cfg.capture.serial = serial_devices
 
+    if cfg.device.device_id is None:
+        cfg._provisioned_id = provisioned_device_id(path, raw.get("device"))
+
     if mqtt_ha_conflict(cfg.mqtt, cfg.mqtt_secondary):
         logger.warning("Duplicate Home Assistant broker in %s. Secondary MQTT disabled.", path)
         cfg.mqtt_secondary.enabled = False
@@ -686,6 +700,8 @@ def load_config(config_path: Optional[str] = None) -> AppConfig:
 
     local = config_path or os.environ.get("CONCENTRATOR_CONFIG", "config/local.yaml")
     _apply_yaml(cfg, _validated_config_path(local))
+    if cfg._provisioned_id:
+        cfg._provisioned_path = Path(local).absolute()
     _resolve_radio_frequency(cfg.radio, cfg.meshtastic.primary_channel_name)
     from src.radio.pimesh_runtime import configure_runtime
     configure_runtime(cfg)

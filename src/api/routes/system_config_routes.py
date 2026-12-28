@@ -21,16 +21,19 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/config", tags=["config"])
 
 _config: AppConfig | None = None
+_meshcore_sources = ()
 
 
-def init_routes(config: AppConfig) -> None:
-    global _config
+def init_routes(config: AppConfig, meshcore_sources=()) -> None:
+    global _config, _meshcore_sources
     _config = config
+    _meshcore_sources = tuple(meshcore_sources)
 
 
 def reset_routes() -> None:
-    global _config
+    global _config, _meshcore_sources
     _config = None
+    _meshcore_sources = ()
 
 
 class StorageUpdate(BaseModel):
@@ -207,6 +210,11 @@ async def update_meshcore_usb(
         except PermissionError as exc:
             raise HTTPException(403, str(exc)) from exc
 
+    # Settings take effect on restart. End public observation of the old
+    # session immediately, even if the operator later changes their mind.
+    if capture_updates or any(getattr(mc_usb, k) != v for k, v in usb_updates.items()):
+        for source in _meshcore_sources:
+            source.set_public_log_callback(None)
     for key, value in usb_updates.items():
         setattr(mc_usb, key, value)
     if capture_updates:

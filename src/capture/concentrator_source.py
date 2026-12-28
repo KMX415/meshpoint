@@ -164,7 +164,7 @@ class ConcentratorCaptureSource(CaptureSource):
                     break
         return ReceiveOrigin(network, role, self._receive_revision, self._receive_epoch,
                              (main.frequency_hz, main.bandwidth_khz, main.spreading_factor, self._syncword)
-                             if main else None)
+                             if main and getattr(pkt, "bandwidth", None) in BW_MAP else None)
 
     def set_tx_gain_lut(self, entries: list[dict]) -> None:
         """Apply TX gain during normal startup, including restarts and fallback."""
@@ -249,6 +249,7 @@ class ConcentratorCaptureSource(CaptureSource):
             if self._restarting:
                 await asyncio.sleep(self._poll_interval)
                 continue
+            batch_epoch = self._receive_epoch
             raw_packets = self._wrapper.receive()
             poll_count += 1
             if poll_count == 1 or poll_count % 50000 == 0:
@@ -258,6 +259,9 @@ class ConcentratorCaptureSource(CaptureSource):
                 )
 
             for pkt in raw_packets:
+                # A yield can span a restart. Never relabel the remaining HAL batch.
+                if batch_epoch is not self._receive_epoch:
+                    break
                 signal = SignalMetrics(
                     rssi=pkt.rssi,
                     snr=pkt.snr,

@@ -16,6 +16,7 @@ from typing import Optional
 
 import yaml
 
+from src.config import provisioned_device_id
 from src.radio.additional_regions import ADDITIONAL_REGIONS
 from src.cli.hardware_detect import (
     HardwareReport,
@@ -262,7 +263,8 @@ def _step_api_key(config: dict, existing: dict | None = None) -> None:
     print("  [4/8] API key")
     print()
 
-    current_key = (existing or {}).get("upstream", {}).get("auth_token")
+    upstream = (existing or {}).get("upstream") or {}
+    current_key = upstream.get("auth_token")
     if current_key:
         masked = current_key[:8] + "..." + current_key[-4:]
         print(f"        Current key: {masked}")
@@ -292,10 +294,11 @@ def _step_api_key(config: dict, existing: dict | None = None) -> None:
         print("        That key is not valid. Please check and try again.")
         print()
 
-    config["upstream"] = {
-        "enabled": True,
-        "auth_token": api_key,
-    }
+    # Activation is required even when the owner has disabled uploads.
+    # The setup overlay must not turn reporting back on during an upgrade.
+    config["upstream"] = {"auth_token": api_key}
+    if "enabled" not in upstream:
+        config["upstream"]["enabled"] = True
     print("        API key verified and saved.")
     print()
 
@@ -403,7 +406,10 @@ def _step_device_id(config: dict, existing: dict | None = None) -> None:
     """Preserve existing device/node IDs, or generate stable new ones."""
     print("  [8/8] Device identity")
 
-    current_id = (existing or {}).get("device", {}).get("device_id")
+    device = (existing or {}).get("device", {})
+    current_id = device.get("device_id")
+    if not current_id and existing:
+        current_id = provisioned_device_id(LOCAL_CONFIG_PATH.resolve(), device)
     if current_id:
         device_id = current_id
         device_id_origin = "preserved"

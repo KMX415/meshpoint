@@ -1,45 +1,67 @@
+"""Public-only Meshradar uplink. No decoded payload, roster or command tunnel."""
+
 from __future__ import annotations
 
 import asyncio
+import base64
+from collections import deque
+from dataclasses import dataclass
+from datetime import datetime, timezone
 import json
 import logging
-from collections import deque
-from datetime import datetime, timezone
-from typing import Optional
+from time import time
+from urllib.parse import urlsplit
 
-import websockets
-from websockets.exceptions import ConnectionClosed, WebSocketException
+from websockets.exceptions import WebSocketException
 
 from src.analytics.stats_reporter import StatsReporter
-from src.config import UpstreamConfig
-from src.log_format import CYAN, DIM, GREEN, RED, RESET, YELLOW
+from src.api import public_native
+from src.api.public_advert import eligible_log
+from src.config import AppConfig, UpstreamConfig
 from src.models.device_identity import DeviceIdentity
 from src.models.packet import Packet
 from src.relay.rate_limiter import RateLimiter
-from src.remote.command_handler import CommandHandler
-from src.remote.executors import (
-    execute_apply_update,
-    execute_get_logs,
-    execute_get_metrics,
-    execute_get_status,
-    execute_ping,
-    execute_restart_service,
-)
 
 logger = logging.getLogger(__name__)
+# A websocket debug trace can contain the Authorization header and raw frames.
+_wire = logging.Logger("meshpoint.private_transport")
+_wire.disabled = True
+
+try:
+    from websockets.asyncio.client import connect as _Connect
+except ImportError:  # websockets 12
+    from websockets.legacy.client import Connect as _Connect
+
+    _HEADERS = "extra_headers"
+else:
+    _HEADERS = "additional_headers"
+
+
+class _DirectConnection(_Connect):
+    """Never repeat the bearer on a redirect, even for custom destinations."""
+
+    def process_redirect(self, exc):
+        return exc
+
+    def handle_redirect(self, *args, **kwargs):
+        raise WebSocketException("Redirect refused")
+
+
+@dataclass(frozen=True, repr=False)
+class _Pending:
+    observed: float
+    data: object
+    session: object | None = None  # only serial LOG_DATA has a session
+
+
+def _stamp(when):
+    return datetime.fromtimestamp(when, timezone.utc).isoformat()
 
 
 class UpstreamClient:
-    """WebSocket client that ships decoded data to the central platform.
+    """Only previously enabled, authenticated installations may contribute."""
 
-    Features:
-    - Automatic reconnection with exponential backoff
-    - Local buffer during disconnects (up to buffer_max_size)
-    - Device authentication via token in initial handshake
-    - Serialized sends via asyncio.Lock to prevent frame corruption
-    """
-
-    HEARTBEAT_INTERVAL_SECONDS = 540  # 9 minutes
+    HEARTBEAT_INTERVAL_SECONDS = 540
     UPSTREAM_MAX_PACKETS_PER_MINUTE = 120
     UPSTREAM_BURST_SIZE = 20
 
@@ -47,28 +69,66 @@ class UpstreamClient:
         self,
         config: UpstreamConfig,
         identity: DeviceIdentity,
-        stats_reporter: Optional[StatsReporter] = None,
+        stats_reporter: StatsReporter | None = None,
         *,
-        wismesh: bool = False,
+        settings: AppConfig | None = None,
+        crypto=None,
     ):
         self._config = config
+        self._settings = settings
+        self._crypto = crypto
         self._identity = identity
+        self._device = identity.device_id
+        self._target = config.url
+        self._token = config.auth_token
         self._stats_reporter = stats_reporter
-        self._connection: Optional[websockets.WebSocketClientProtocol] = None
-        self._buffer: deque[dict] = deque(maxlen=config.buffer_max_size)
-        self._running = False
-        self._connected = False
-        self._task: Optional[asyncio.Task] = None
-        self._heartbeat_task: Optional[asyncio.Task] = None
+        self._connection = None
+        self._buffer: deque[_Pending] = deque(maxlen=config.buffer_max_size)
+        self._running = self._connected = False
+        self._task = None
         self._reconnect_delay = config.reconnect_interval_seconds
-        self._command_handler = self._build_command_handler(wismesh=wismesh)
-        self._listener_task: Optional[asyncio.Task] = None
         self._send_lock = asyncio.Lock()
         self._rate_limiter = RateLimiter(
             max_per_minute=self.UPSTREAM_MAX_PACKETS_PER_MINUTE,
             burst_size=self.UPSTREAM_BURST_SIZE,
         )
-        self._dropped_count = 0
+        self._eligible = config.enabled is True and self._valid_settings()
+
+    def _valid_settings(self):
+        try:
+            url = urlsplit(self._target)
+            settings = self._settings
+            return (
+                self._config.enabled is True
+                and url.scheme == "wss"
+                and bool(url.hostname)
+                and url.username is None
+                and not url.fragment
+                and self._config.url == self._target
+                and isinstance(self._token, str)
+                and bool(self._token.strip())
+                and self._config.auth_token == self._token
+                and bool(self._device)
+                and self._identity.device_id == self._device
+                and (
+                    settings is None
+                    or (
+                        settings.upstream is self._config
+                        and settings.reporting_device_id == self._device
+                    )
+                )
+            )
+        except (ValueError, TypeError, AttributeError):
+            return False
+
+    def _active(self):
+        # Config routes edit in place and require a restart. Retire this
+        # connection permanently if its authority changes while running.
+        if not self._eligible or not self._valid_settings():
+            self._eligible = False
+            self._buffer.clear()
+            return False
+        return self._running
 
     @property
     def is_connected(self) -> bool:
@@ -76,283 +136,187 @@ class UpstreamClient:
 
     @property
     def buffer_size(self) -> int:
+        # Drop entries from lost or replaced radios, including during a send.
+        self._discard_retired()
         return len(self._buffer)
 
-    async def start(self) -> None:
-        if not self._config.enabled:
-            logger.info(
-                f" {CYAN}--{RESET} {DIM}UPSTREAM{RESET}  disabled"
-            )
+    def _discard_retired(self, *, all_serial=False):
+        self._buffer = deque(
+            (
+                item
+                for item in self._buffer
+                if isinstance(item, _Pending)
+                and (item.session is None or (not all_serial and item.session.active()))
+            ),
+            maxlen=self._buffer.maxlen,
+        )
+
+    async def start(self):
+        if self._running or not self._eligible or not self._valid_settings():
             return
         self._running = True
-        self._task = asyncio.create_task(
-            self._connection_loop(), name="upstream-ws"
-        )
-        logger.info(
-            f" {CYAN}--{RESET} {GREEN}UPSTREAM{RESET}  "
-            f"connecting to {self._config.url}"
-        )
+        self._task = asyncio.create_task(self._connection_loop(), name="upstream-ws")
 
-    async def stop(self) -> None:
+    async def stop(self):
         self._running = False
-        if self._connection:
-            await self._connection.close()
+        self._buffer.clear()
         if self._task:
             self._task.cancel()
-            try:
-                await self._task
-            except asyncio.CancelledError:
-                pass
-        logger.info(
-            f" {CYAN}--{RESET} {DIM}UPSTREAM{RESET}  stopped"
+            await asyncio.gather(self._task, return_exceptions=True)
+            self._task = None
+        self._connected = False
+
+    def send_packet(self, packet: Packet):
+        """The decoded packet callback can only nominate native radio frames."""
+        if not self._active() or self._settings is None:
+            return
+        candidate = public_native.prepare(packet, self._crypto, self._settings.radio)
+        if candidate is not None and self._rate_limiter.allow():
+            self._buffer.append(_Pending(time(), candidate))
+
+    def offer_log(self, session, record: bytes):
+        """Separate connection-bound path. Never reassemble from contacts."""
+        if not (
+            self._active()
+            and self._connected
+            and self._settings is not None
+            and session.active()
+            and type(record) is bytes
+        ):
+            return
+        now = time()
+        if len(self._buffer) >= min(32, self._buffer.maxlen):
+            return
+        if eligible_log(record, int(now)) and self._rate_limiter.allow():
+            self._buffer.append(_Pending(now, record, session))
+
+    def _evidence(self, item):
+        if not isinstance(item, _Pending) or self._settings is None:
+            return None
+        now = time()
+        if item.session is not None:
+            if not (
+                item.session.active()
+                and 0 <= now - item.observed < 15
+                and eligible_log(item.data, int(now))
+            ):
+                return None
+            return dict(
+                schema=3,
+                protocol="meshcore",
+                receive_log=base64.b64encode(item.data).decode("ascii"),
+            )
+        frame = public_native.validated_frame(
+            item.data, self._crypto, self._settings.radio
+        )
+        if frame is None:
+            return None
+        evidence = dict(
+            schema=1,
+            protocol="meshtastic",
+            radio_frame=base64.b64encode(frame).decode("ascii"),
+        )
+        readings = item.data.readings()
+        if readings:
+            evidence.update(schema=4, signal=readings)
+        return evidence
+
+    async def _flush_buffer(self):
+        while self._buffer and self._connected:
+            async with self._send_lock:
+                if not self._active() or not self._connected or not self._buffer:
+                    return
+                item = self._buffer[0]
+                evidence = self._evidence(item)
+                if evidence is not None:
+                    await self._connection.send(
+                        json.dumps(
+                            dict(
+                                type="packet",
+                                device_id=self._device,
+                                timestamp=_stamp(item.observed),
+                                public_evidence=evidence,
+                            )
+                        )
+                    )
+                # A full deque or a stop may have displaced the head during send.
+                if self._buffer and self._buffer[0] is item:
+                    self._buffer.popleft()
+
+    def _build_auth_headers(self):
+        return {"X-Device-Id": self._device, "Authorization": f"Bearer {self._token}"}
+
+    def _build_registration(self):
+        return dict(
+            type="register",
+            device={"device_id": self._device},
+            timestamp=_stamp(time()),
         )
 
-    def send_packet(self, packet: Packet) -> None:
-        """Queue a packet for upstream delivery (rate-limited)."""
-        if not self._config.enabled:
-            return
-        if not self._rate_limiter.allow():
-            self._dropped_count += 1
-            if self._dropped_count % 50 == 1:
-                logger.warning(
-                    f" {CYAN}--{RESET} {YELLOW}UPSTREAM{RESET}  "
-                    f"rate limited -- {self._dropped_count} packets dropped"
-                )
-            return
-        message = {
-            "type": "packet",
-            "device_id": self._identity.device_id,
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-            "data": packet.to_dict(),
-        }
-        self._buffer.append(message)
+    def _build_heartbeat(self):
+        return dict(type="heartbeat", device_id=self._device, timestamp=_stamp(time()))
 
-    async def _connection_loop(self) -> None:
+    async def _heartbeat_loop(self):
+        while self._active() and self._connected:
+            await asyncio.sleep(self.HEARTBEAT_INTERVAL_SECONDS)
+            async with self._send_lock:
+                if not self._active() or not self._connected:
+                    return
+                await self._connection.send(json.dumps(self._build_heartbeat()))
+                if self._stats_reporter is not None:
+                    self._stats_reporter.reset()
+
+    async def _connection_loop(self):
         backoff = self._reconnect_delay
-
-        while self._running:
+        while self._active():
             try:
                 await self._connect_and_run()
                 backoff = self._reconnect_delay
-            except ConnectionClosed:
-                logger.warning(
-                    f" {CYAN}--{RESET} {RED}UPSTREAM{RESET}  "
-                    f"connection closed"
-                )
             except (OSError, WebSocketException) as exc:
-                # Expected network/handshake failures keep retrying below.
-                # Unexpected errors retain their traceback in the next handler.
-                logger.warning(
-                    f" {CYAN}--{RESET} {YELLOW}UPSTREAM{RESET}  "
-                    "connection failed: %s: %s", type(exc).__name__, exc,
-                )
-            except Exception:
-                logger.exception(
-                    f" {CYAN}--{RESET} {RED}UPSTREAM{RESET}  "
-                    f"connection error"
-                )
-
-            self._connected = False
-            if self._running:
-                logger.info(
-                    f" {CYAN}--{RESET} {YELLOW}UPSTREAM{RESET}  "
-                    f"reconnecting in {backoff:.0f}s "
-                    f"{DIM}({len(self._buffer)} buffered){RESET}"
-                )
+                logger.warning("Upstream connection failed (%s)", type(exc).__name__)
+            except Exception as exc:
+                logger.error("Upstream connection error (%s)", type(exc).__name__)
+            finally:
+                self._connection = None
+                self._connected = False
+                self._discard_retired(all_serial=True)
+            if self._active():
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 1.5, 60)
 
-    async def _connect_and_run(self) -> None:
-        headers = self._build_auth_headers()
-        auth_status = "present" if headers.get("Authorization") else "MISSING"
-        logger.info(
-            f" {CYAN}--{RESET} {GREEN}UPSTREAM{RESET}  "
-            f"connecting  {DIM}auth={auth_status}{RESET}"
-        )
-
-        async with websockets.connect(
-            self._config.url,
-            additional_headers=headers,
+    async def _connect_and_run(self):
+        async with _DirectConnection(
+            self._target,
+            **{_HEADERS: self._build_auth_headers()},
+            logger=_wire,
             open_timeout=30,
             ping_interval=30,
             ping_timeout=10,
         ) as ws:
+            if not self._active():
+                return
             self._connection = ws
+            await ws.send(json.dumps(self._build_registration()))
             self._connected = True
-            logger.info(
-                f" {CYAN}--{RESET} {GREEN}UPSTREAM{RESET}  "
-                f"connected to {self._config.url}"
-            )
-
-            await self._send(self._build_registration())
-            self._heartbeat_task = asyncio.create_task(
-                self._heartbeat_loop(), name="upstream-heartbeat"
-            )
-            self._listener_task = asyncio.create_task(
-                self._listener_loop(ws), name="upstream-listener"
-            )
-
+            heartbeat = asyncio.create_task(self._heartbeat_loop())
+            # Drain inbound frames only to detect idle loss. No remote commands.
+            inbound = asyncio.create_task(ws.recv())
             try:
-                await self._flush_buffer()
-
-                while self._running:
-                    if self._buffer:
-                        await self._flush_buffer()
-                    else:
-                        await asyncio.sleep(0.5)
+                while self._active():
+                    await self._flush_buffer()
+                    done, _ = await asyncio.wait(
+                        (heartbeat, inbound),
+                        timeout=0.25,
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    if heartbeat in done:
+                        await heartbeat
+                        return
+                    if inbound in done:
+                        await inbound
+                        inbound = asyncio.create_task(ws.recv())
             finally:
-                for task in (self._heartbeat_task, self._listener_task):
-                    if task:
-                        task.cancel()
-                        try:
-                            await task
-                        except asyncio.CancelledError:
-                            pass
-
-    async def _heartbeat_loop(self) -> None:
-        while self._running and self._connected:
-            await asyncio.sleep(self.HEARTBEAT_INTERVAL_SECONDS)
-            try:
-                heartbeat = self._build_heartbeat()
-                await self._send(heartbeat)
-                if self._stats_reporter:
-                    stats = heartbeat.get("stats", {})
-                    node_count = len(heartbeat.get("nodes", []))
-                    logger.info(
-                        "Heartbeat sent (enriched): pkts=%s nodes=%d ppm=%s",
-                        stats.get("total_packets", 0),
-                        node_count,
-                        stats.get("packets_per_minute", "--"),
-                    )
-                    self._stats_reporter.reset()
-                else:
-                    logger.info("Heartbeat sent")
-            except ConnectionClosed:
-                break
-            except Exception:
-                logger.warning("Failed to send heartbeat", exc_info=True)
-                break
-
-    def _build_heartbeat(self) -> dict:
-        """Build the heartbeat payload, enriched with stats when available."""
-        heartbeat: dict = {
-            "type": "heartbeat",
-            "device_id": self._identity.device_id,
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-        }
-        if self._stats_reporter is None:
-            return heartbeat
-
-        report = self._stats_reporter.build_report()
-        nodes = self._stats_reporter.build_node_roster()
-
-        heartbeat["stats"] = report
-        heartbeat["packets_since_last"] = report.get("total_packets", 0)
-        if nodes:
-            heartbeat["nodes"] = [self._heartbeat_node(node) for node in nodes]
-
-        return heartbeat
-
-    @staticmethod
-    def _heartbeat_node(node: dict) -> dict:
-        """Include the packet-shaped fields consumed by MeshCore cloud ingest.
-
-        Keep the flat roster fields for existing consumers. This is still a
-        node summary in the scheduled heartbeat, not another captured packet.
-        """
-        if node.get("protocol") != "meshcore":
-            return node
-        return {
-            **node,
-            "source_id": node["node_id"],
-            "packet_type": "nodeinfo",
-            "decoded_payload": {
-                key: node[key]
-                for key in ("long_name", "short_name", "latitude", "longitude", "role")
-                if node.get(key) is not None
-            },
-        }
-
-    def _build_registration(self) -> dict:
-        return {
-            "type": "register",
-            "device": self._identity.to_dict(),
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-        }
-
-    async def _flush_buffer(self) -> None:
-        while self._buffer and self._connected:
-            message = self._buffer[0]
-            try:
-                await self._send(message)
-                self._buffer.popleft()
-            except ConnectionClosed:
                 self._connected = False
-                raise
-
-    async def _send(self, message: dict) -> None:
-        if not (self._connection and self._connected):
-            return
-        async with self._send_lock:
-            await self._connection.send(json.dumps(message))
-
-    async def _listener_loop(
-        self, ws: websockets.WebSocketClientProtocol
-    ) -> None:
-        """Read incoming messages from the cloud and dispatch commands."""
-        try:
-            async for raw in ws:
-                try:
-                    message = json.loads(raw)
-                except json.JSONDecodeError:
-                    logger.warning("Non-JSON message from cloud: %s", raw[:120])
-                    continue
-
-                if message.get("type") == "command":
-                    response = await self._command_handler.handle(message)
-                    response["device_id"] = self._identity.device_id
-                    try:
-                        await self._send(response)
-                        logger.info(
-                            "Command response sent: cmd=%s status=%s",
-                            response.get("command_id"),
-                            response.get("status"),
-                        )
-                    except Exception:
-                        logger.exception("Failed to send command response")
-                else:
-                    logger.debug(
-                        "Ignoring cloud message type=%s", message.get("type")
-                    )
-        except ConnectionClosed:
-            logger.debug("Listener loop: connection closed")
-        except asyncio.CancelledError:
-            pass
-
-    @staticmethod
-    def _build_command_handler(*, wismesh: bool = False) -> CommandHandler:
-        handler = CommandHandler()
-        handler.register("ping", execute_ping)
-        handler.register("get_status", execute_get_status)
-        handler.register("get_metrics", execute_get_metrics)
-        handler.register("get_logs", execute_get_logs)
-        handler.register("restart_service", execute_restart_service)
-        # The legacy remote executor blindly pulls main, bypassing the
-        # dashboard's target check and restarting even if migrations fail.
-        if wismesh:
-            def require_checked_update(_params):
-                raise RuntimeError("Use the Meshpoint dashboard for a checked WisMesh upgrade")
-
-            handler.register("apply_update", require_checked_update)
-        else:
-            handler.register("apply_update", execute_apply_update)
-        return handler
-
-    def _build_auth_headers(self) -> dict[str, str]:
-        headers: dict[str, str] = {
-            "X-Device-Id": self._identity.device_id,
-        }
-        token = self._config.auth_token or self._identity.auth_token
-        if token:
-            headers["Authorization"] = f"Bearer {token}"
-        return headers
+                for task in (heartbeat, inbound):
+                    task.cancel()
+                await asyncio.gather(heartbeat, inbound, return_exceptions=True)
