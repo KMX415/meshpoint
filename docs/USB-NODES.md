@@ -130,6 +130,15 @@ service. The pin takes priority over auto-detect. To remove the pin, choose
 **Automatic detection**, save and restart. On gateways, auto-detect enables
 capture even when **Include** is unchecked. On Node, **Include** is required.
 
+If automatic discovery finds no companion at startup, it checks again in the
+background with up to a minute between checks. It limits active probes to
+five per unchanged device. If several new candidates appear together, pin
+the intended companion. After a failed boot, replug the radio or restart
+the service to retry an exhausted scan. Automatic discovery skips known GPS
+receivers and ports assigned to active Meshtastic capture or USB relay.
+A late first connection verifies existing channels without renaming the
+radio or writing keys.
+
 ---
 
 ## YAML (optional)

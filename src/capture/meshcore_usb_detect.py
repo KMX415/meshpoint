@@ -15,14 +15,53 @@ from __future__ import annotations
 import asyncio
 import glob
 import logging
-from typing import Optional
+import os
+from collections.abc import Awaitable, Callable, Iterable
+from typing import TYPE_CHECKING, Optional
 
-from src.hal.usb_classifier import PortClass, UsbPortClassifier
+from src.hal.usb_classifier import UsbPortClassifier
+
+if TYPE_CHECKING:
+    from src.config import AppConfig
 
 logger = logging.getLogger(__name__)
 
 _USB_SERIAL_PATTERNS = ["/dev/ttyUSB*", "/dev/ttyACM*"]
 _PROBE_TIMEOUT_SECONDS = 5.0
+
+
+def reserved_serial_ports(config: AppConfig) -> frozenset[str]:
+    """Keep configured aliases intact so changes to their targets are followed."""
+    capture = config.capture
+    ports = []
+    if "serial" in (capture.sources or []):
+        ports = [device.serial_port for device in capture.serial] or [capture.serial_port]
+    if config.relay.enabled and not config.transmit.enabled:
+        ports.append(config.relay.serial_port)
+    return frozenset(path.strip() for path in ports if path and path.strip())
+
+
+def _target(path: str) -> str:
+    return os.path.normcase(os.path.realpath(path))
+
+
+def _blocked_targets(exclude_ports: frozenset[str]) -> set[str]:
+    gps = UsbPortClassifier().known_gps_devices()
+    return {_target(path) for path in (*exclude_ports, *gps)}
+
+
+def serial_port_available(
+    port: str | None, exclude_ports: frozenset[str] = frozenset(),
+) -> bool:
+    """Recheck ownership before opening or resetting even a previously safe port."""
+    if not port:
+        return False
+    try:
+        blocked = _blocked_targets(exclude_ports)
+        return _target(port) not in blocked
+    except Exception:
+        logger.warning("Cannot verify USB port ownership, skipping access", exc_info=True)
+        return False
 
 
 def find_serial_candidates(
@@ -32,29 +71,15 @@ def find_serial_candidates(
 
     Excludes ports the classifier identifies as known GPS receivers.
     """
-    candidates: list[str] = []
-    for pattern in _USB_SERIAL_PATTERNS:
-        candidates.extend(glob.glob(pattern))
-
-    classifier = UsbPortClassifier()
-    gps_ports = {
-        info.device
-        for info in classifier.list_ports()
-        if info.port_class is PortClass.GPS_KNOWN
-    }
-    if gps_ports:
-        skipped = sorted(p for p in candidates if p in gps_ports)
-        if skipped:
-            logger.info(
-                "Skipping known GPS device(s) during MeshCore probe: %s",
-                ", ".join(skipped),
-            )
-
-    return sorted(
-        p
-        for p in candidates
-        if p not in exclude_ports and p not in gps_ports
-    )
+    try:
+        candidates = [p for pattern in _USB_SERIAL_PATTERNS for p in glob.glob(pattern)]
+        if not candidates:
+            return []
+        blocked = _blocked_targets(exclude_ports)
+        return sorted(p for p in candidates if _target(p) not in blocked)
+    except Exception:
+        logger.warning("Cannot verify USB port ownership, skipping scan", exc_info=True)
+        return []
 
 
 async def probe_meshcore_device(
@@ -93,15 +118,21 @@ async def probe_meshcore_device(
 async def detect_meshcore_port(
     exclude_ports: frozenset[str] = frozenset(),
     baud: int = 115200,
+    *,
+    candidates: Iterable[str] | None = None,
+    probe: Callable[[str], Awaitable[bool]] | None = None,
 ) -> Optional[str]:
-    """Return the first USB serial port with a responding MeshCore device."""
-    candidates = find_serial_candidates(exclude_ports)
-    if not candidates:
-        return None
+    """Select a safe companion, optionally retaining the caller's probe connection."""
+    if candidates is None:
+        candidates = find_serial_candidates(exclude_ports)
 
     for port in candidates:
+        # Earlier probes can take seconds. USB aliases and owners may have changed.
+        if not serial_port_available(port, exclude_ports):
+            continue
         logger.debug("Probing %s for MeshCore device...", port)
-        if await probe_meshcore_device(port, baud):
+        detected = await probe(port) if probe is not None else await probe_meshcore_device(port, baud)
+        if detected:
             logger.info("MeshCore device detected on %s", port)
             return port
 

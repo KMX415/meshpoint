@@ -206,18 +206,12 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         meshcore_tx_ref = None
         if tx_service and hasattr(tx_service, '_meshcore_tx'):
             meshcore_tx_ref = tx_service._meshcore_tx
-            if meshcore_tx_ref and meshcore_tx_ref.connected:
+            if (meshcore_tx_ref and meshcore_tx_ref.connected
+                    and getattr(mc_source, "late_attach", False) is not True):
                 asyncio.get_running_loop().create_task(
                     _send_meshcore_advert(meshcore_tx_ref, mc_source)
                 )
         if meshcore_tx_ref and mc_source:
-            # Capture may already have connected before the callback was registered.
-            # Leave unrelated companion slots alone during initial verification.
-            if meshcore_tx_ref.connected and config.meshcore.channel_keys:
-                asyncio.create_task(
-                    meshcore_tx_ref.sync_channels(config.meshcore.channel_keys, clear_extras=False),
-                    name="meshcore-initial-channel-sync",
-                )
             from src.transmit.meshcore_repeats import MeshcoreHeardRepeats
 
             feedback = MeshcoreHeardRepeats(message_repo, ws_manager.broadcast)
@@ -531,6 +525,7 @@ def _add_meshcore_usb_source(
     coordinator: PipelineCoordinator, config: AppConfig
 ):
     try:
+        from src.capture.meshcore_usb_detect import reserved_serial_ports
         from src.capture.meshcore_usb_source import MeshcoreUsbCaptureSource
         usb_cfg = config.capture.meshcore_usb
         coordinator.capture_coordinator.add_source(
@@ -543,6 +538,7 @@ def _add_meshcore_usb_source(
                 connection_type=usb_cfg.connection_type,
                 tcp_host=usb_cfg.tcp_host,
                 tcp_port=usb_cfg.tcp_port,
+                exclude_ports=reserved_serial_ports(config),
             )
         )
     except ImportError:
@@ -863,12 +859,7 @@ def _build_tx_service(
     if mc_source:
         meshcore_tx.set_source(mc_source)
         meshcore_tx.set_post_command_callback(mc_source.restart_auto_fetching)
-
-        async def _sync_channels_on_connect():
-            await meshcore_tx.sync_channels(config.meshcore.channel_keys)
-            await _reapply_companion_name(meshcore_tx, config)
-
-        mc_source.set_connected_callback(_sync_channels_on_connect)
+        _bind_meshcore_channels(meshcore_tx, mc_source, config)
 
     wrapper = _get_concentrator_wrapper(coord)
     crypto = coord._crypto if hasattr(coord, "_crypto") else None
@@ -1044,20 +1035,49 @@ def _find_meshtasticd_source(coord: PipelineCoordinator):
     return None
 
 
+def _bind_meshcore_channels(meshcore_tx, source, config: AppConfig) -> None:
+    """Verify a companion once per attachment, including a late first connection."""
+    import asyncio
+
+    original_key = None
+
+    def on_connect(*, startup=False):
+        # Capture the handle before the task is scheduled. A queued callback
+        # must never follow a replacement onto a newly opened connection.
+        nonlocal original_key
+        companion = source._meshcore
+        key = source._serial_identity
+        serial = source.connection_type == "serial"
+        known = not serial or bool(key and key == original_key)
+        if original_key is None:
+            original_key = key
+
+        async def reconcile():
+            if not meshcore_tx.connected or source._meshcore is not companion:
+                return
+            if serial and (not key or key != original_key):
+                logger.warning("MeshCore identity unavailable or changed, skipping automatic settings")
+                return
+            if config.meshcore.channel_keys:
+                # A late first attachment may verify keys but must not receive
+                # saved secrets or a new name just because it appeared on USB.
+                await meshcore_tx.sync_channels(
+                    config.meshcore.channel_keys, clear_extras=False, read_only=not (startup or known),
+                )
+            if known and not startup and source._meshcore is companion:
+                await _reapply_companion_name(meshcore_tx, config)
+
+        return reconcile()
+
+    source.set_connected_callback(on_connect)
+    if meshcore_tx.connected:
+        # Discovery may have completed in the background before callback binding.
+        initial = getattr(source, "late_attach", False) is not True
+        asyncio.create_task(on_connect(startup=initial), name="meshcore-initial-channel-sync")
+
+
 async def _reapply_companion_name(meshcore_tx, config: AppConfig) -> None:
-    """Re-apply the configured companion name on every USB connect.
-
-    Mirrors how ``sync_channels`` keeps user-configured channel keys in
-    sync across reconnects: when a user has set
-    ``meshcore.companion_name`` (via the Configuration -> MeshCore
-    card or hand-edited local.yaml), we want a freshly-flashed
-    companion or a hot-swap to land on that name without a manual
-    re-save.
-
-    Failure is logged but never raises -- the channel sync that ran
-    first is more important to the user than the rename, and
-    sync_channels has already restored the runtime state we need.
-    """
+    """Re-apply the operator's configured name on an established reconnect."""
     desired = (config.meshcore.companion_name or "").strip()
     if not desired:
         return

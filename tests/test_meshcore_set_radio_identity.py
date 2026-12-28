@@ -123,6 +123,27 @@ async def test_wrong_or_missing_identity_on_write_and_reattach(lab, key):
         mc.disconnect.assert_awaited()
 
 
+@pytest.mark.parametrize("changed", ["before_write", "after_reboot"])
+async def test_recheck_usb_ownership_before_each_set_radio_open(lab, monkeypatch, changed):
+    await attach(lab)
+    allowed = changed != "before_write"
+
+    def reassigned():
+        nonlocal allowed
+        allowed = False
+
+    monkeypatch.setattr(lab.source, "port_available", lambda port: allowed)
+    if allowed:
+        writer = radio()
+        writer.commands.reboot.side_effect = reassigned
+        lab.handles.append(writer)
+    result = await lab.client.set_radio_params(*PRESET)
+    assert not result.success
+    await lab.source.stop()
+    assert len(lab.transports) == (1 if changed == "before_write" else 2)
+    lab.pulse.assert_not_called()
+
+
 @pytest.mark.parametrize("key", [OTHER, None])
 async def test_matching_preset_on_replacement_is_not_success(lab, key):
     await attach(lab)

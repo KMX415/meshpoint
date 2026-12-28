@@ -45,6 +45,7 @@ class TestEnableAutoDetect(unittest.TestCase):
                 patch.object(mrc, "_show_current") as current, \
                 patch.object(mrc, "_configure_preset") as configure, \
                 patch.object(mrc, "_prompt_reboot_or_restart"), \
+                patch("src.hal.usb_classifier.UsbPortClassifier.list_ports", return_value=[]), \
                 patch.object(mrc.time, "sleep"), \
                 patch.object(mrc, "_auto_detect_port", return_value="/dev/ttyACM1") as detect, \
                 patch.object(mrc.os.path, "exists", return_value=not abort):

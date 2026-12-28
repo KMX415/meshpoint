@@ -96,7 +96,7 @@ class MeshcoreConfig:
 
 @dataclass
 class MeshcoreUsbConfig:
-    """MeshCore USB node monitoring -- auto-detected at startup when enabled."""
+    """MeshCore USB monitoring with optional startup and late device discovery."""
 
     serial_port: Optional[str] = None
     baud_rate: int = 115200

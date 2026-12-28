@@ -293,9 +293,11 @@ an update, open the dashboard at its root URL and hard-refresh the page.
 Both fields should remain visible when a USB companion connects. If they
 are still missing, check the installed revision before changing any settings.
 
-This option affects serial opens and reconnects only. It does not change port
-discovery, TCP connections or the DTR reset during recovery. To test with one
-known companion, keep its serial port pinned and auto-detection off.
+Serial compatibility applies during discovery, initial connection and
+reconnect. TCP connections and the DTR reset procedure are unchanged.
+If the companion starts late, automatic discovery keeps watching for USB
+devices. A pinned source waits for that port only. Meshpoint skips known
+GPS receivers and ports reserved by Meshtastic serial capture or USB relay.
 
 The companion boot time applies only after a serial reset on the second or later
 reconnect attempt. It does not delay initial connections or TCP recovery.
@@ -539,7 +541,15 @@ meshcore:
   channel_keys: 
     SomeChannelName: "32-BytePSK"      # Meshcore Channel Name with 32-Byte Hex PSK. One channel per line            
 ```
-Any Channels listed in the YAML will show in the UI. Changes made in the UI will be written to the YAML config file and pushed to the USB Companion device. Additionally, all channels will be pushed to the USB Companion device upon Meshpoint startup. Maximum of 8 Channels can by configured at this time. THis limit may be adjusted at a later date. 
+Slot 0 is public. Meshpoint can manage up to seven additional channels.
+On startup and when the same companion reconnects, Meshpoint verifies matching
+slots and can fill empty ones. It preserves occupied and unreadable slots.
+A first USB connection after startup only verifies existing channels.
+Private sends stay unavailable until the slot matches the configured key.
+
+Review the full channel list before saving it in the dashboard. An explicit
+save replaces the companion's user channels and removes slots omitted from
+the list. Meshpoint reads the slots back to check the change.
 
 ### MeshCore Companion Identity (v0.7.5+)
 
@@ -554,20 +564,18 @@ rename path:
   cleaned name to `local.yaml` under `meshcore.companion_name`, and
   optionally fires an advert so neighbors pick up the new name
   immediately.
-- The configured name is **re-applied on every USB reconnect**.
-  Hot-swapping a freshly-flashed companion, or replacing a
-  failed unit, lands the new device on your configured name
-  without a manual re-save.
+- The configured name is reapplied when the same USB companion
+  reconnects. A late first connection or a different companion keeps
+  its own name. To rename a replacement, confirm the radio and use
+  **Save Name**.
 
 ```yaml
 meshcore:
-  companion_name: "Mesh Lab East"    # optional. When set, re-applied on every USB reconnect.
+  companion_name: "Mesh Lab East"    # optional. Reapplied when the same companion reconnects.
 ```
 
-Leaving `companion_name` unset (the default) keeps the v0.7.4
-behavior: the Meshpoint trusts whatever name is on the
-companion's flash. Set it once from the dashboard; further
-reboots / unplug / replug events re-apply automatically.
+Leave `companion_name` unset (the default) to keep the name stored on
+the companion.
 
 Validation (shared between the dashboard and the on-connect
 re-apply path): the name is stripped of leading/trailing
@@ -1014,7 +1022,7 @@ meshtastic:            # Meshtastic protocol settings
 meshcore:              # MeshCore protocol settings
   default_key_b64: null
   channel_keys: {}
-  companion_name: null  # Optional. When set, re-applied on every USB reconnect.
+  companion_name: null  # Optional. Reapplied when the same companion reconnects.
 
 capture:               # what packet sources to read from
   sources:
