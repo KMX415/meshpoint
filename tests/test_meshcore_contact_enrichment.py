@@ -130,7 +130,7 @@ class TestMeshCoreContactEnrichment(unittest.TestCase):
         self.assertEqual(matched.long_name, "Ridge Repeater")
         self.assertEqual(other.long_name, "Keep Me")
 
-    def test_key_only_advert_enriches_local_map_and_cloud_heartbeat(self):
+    def test_key_only_advert_enriches_local_map_without_cloud_location(self):
         public_key = "aabb00112233" + "44" * 26
         packet = adapt_event(json.dumps({
             "event_type": "advertisement", "payload": {"public_key": public_key},
@@ -161,23 +161,24 @@ class TestMeshCoreContactEnrichment(unittest.TestCase):
 
         client = UpstreamClient(UpstreamConfig(), DeviceIdentity(device_id="test-device"),
                                 stats_reporter=self.coord.stats_reporter)
-        def assert_heartbeat_position():
-            roster = client._build_heartbeat()["nodes"]
+        def assert_local_position():
+            self.assertEqual(set(client._build_heartbeat()), {"type", "device_id", "timestamp"})
+            roster = self.coord.stats_reporter.build_node_roster()
             self.assertEqual(len(roster), 1)
-            self.assertEqual(roster[0]["source_id"], public_key[:12])
+            self.assertEqual(roster[0]["node_id"], public_key[:12])
             self.assertEqual(roster[0]["protocol"], "meshcore")
-            self.assertEqual(roster[0]["decoded_payload"]["latitude"], 43.9091)
-            self.assertEqual(roster[0]["decoded_payload"]["longitude"], -72.2207)
-            self.assertEqual(roster[0]["decoded_payload"]["long_name"], "Ridge Repeater")
+            self.assertEqual(roster[0]["latitude"], 43.9091)
+            self.assertEqual(roster[0]["longitude"], -72.2207)
+            self.assertEqual(roster[0]["long_name"], "Ridge Repeater")
 
-        assert_heartbeat_position()
+        assert_local_position()
         # Another incomplete advert must not wipe the queued position/name.
         _run(pipeline._update_node(packet))
-        assert_heartbeat_position()
+        assert_local_position()
         self.coord.stats_reporter.reset()
         # Nor should it lose persisted metadata after the previous heartbeat.
         _run(pipeline._update_node(packet))
-        assert_heartbeat_position()
+        assert_local_position()
 
     def test_unchanged_contacts_do_not_queue_another_node_update(self):
         _run(self.repo.upsert(Node(node_id="aabb00112233", protocol="meshcore")))

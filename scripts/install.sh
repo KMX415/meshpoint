@@ -162,6 +162,7 @@ apt-get install -y -qq \
     build-essential \
     git \
     python3 \
+    rsync \
     python3-venv \
     python3-pip \
     libsqlite3-dev \
@@ -513,6 +514,8 @@ mkdir -p "$MESHPOINT_DIR"
 
 rsync -a --exclude='venv' \
          --exclude='/config/local.yaml' \
+         --exclude='/config/.device_id' \
+         --exclude='/config/openhop-auth.json' \
          --exclude='/config/.wismesh-meshtastic-pending' \
          --exclude='.git' \
          --exclude='__pycache__' \
@@ -520,19 +523,10 @@ rsync -a --exclude='venv' \
          --exclude='cloud/build' \
          --exclude='data' \
          --exclude='*.pyc' \
+         --exclude='*.pyo' \
+         --exclude='/src/**/*.so' \
+         --exclude='/.meshpoint-stale-*' \
          "${SCRIPT_DIR}/" "$MESHPOINT_DIR/"
-
-# ── 5b. Remove stale compiled core modules from prior installs ─────
-# Releases before 0.7.0 shipped .cpython-*.so files alongside the
-# .py source. Python prefers the .so at import time, so any leftover
-# binary would silently shadow the current source. rsync above does
-# not delete files that are absent from the source tree, so we
-# explicitly clean them up here.
-
-if find "${MESHPOINT_DIR}/src" -name '*.cpython-*.so' -print -quit | grep -q .; then
-    info "Removing stale compiled modules from previous installation..."
-    find "${MESHPOINT_DIR}/src" -name '*.cpython-*.so' -delete
-fi
 
 # ── 6. Python virtual environment ──────────────────────────────────
 
@@ -562,6 +556,10 @@ info "Ensuring adafruit-nrfutil is installed in Meshpoint venv..."
 pip install --upgrade 'adafruit-nrfutil>=0.5.3.post16' -q
 
 deactivate
+
+# Match the dashboard's import checks without changing startup or unit files.
+"$MESHPOINT_DIR/venv/bin/python" -IB "$MESHPOINT_DIR/scripts/verify_runtime.py" --quarantine
+"$MESHPOINT_DIR/venv/bin/python" -IB "$MESHPOINT_DIR/scripts/verify_runtime.py"
 
 # ── 7. Create data directory ───────────────────────────────────────
 

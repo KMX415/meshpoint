@@ -137,6 +137,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     wismesh = _is_node_platform(config) and not pimesh
     update_routes.init_routes(
         applier=UpdateApplier(
+            config=config,
             wismesh=wismesh,
             rollback_state_path=resolve_rollback_state_path(
                 config.storage.database_path,
@@ -161,7 +162,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         warn_if_stale_so_files()
         validate_activation(config)
         identity = DeviceIdentity(
-            device_id=_stable_device_id(config.device.device_id),
+            device_id=_stable_device_id(config.reporting_device_id),
             device_name=config.device.device_name,
             long_name=config.transmit.long_name,
             short_name=config.transmit.short_name,
@@ -176,9 +177,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         pipeline.on_packet(lambda pkt: print_packet(pkt))
         pipeline.on_packet(public_radar_routes.public_radar_packet_callback)
 
-        # Mirror live GPS fixes from the location source into DeviceIdentity
-        # so /api/device (the local map) and the upstream registration
-        # payload (Meshradar fleet view) both see fresh coordinates.
+        # Mirror GPS fixes for the local map only. Registration sends just the ID.
         def _sync_identity_position(lat, lon, alt):
             identity.latitude = lat
             identity.longitude = lon
@@ -196,6 +195,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
             _bootstrap_pki(config, pipeline)
             await _hydrate_public_keys(pipeline)
 
+        upstream = _build_upstream(config, identity, pipeline)
         await pipeline.start()
         tx_service = _build_tx_service(config, pipeline)
         await plugin_runtime.start(pipeline, ws_manager, tx_service=tx_service)
@@ -232,12 +232,6 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
                 loop, pipeline, meshcore_tx_ref, mc_source
             )
 
-        upstream = UpstreamClient(
-            config.upstream, identity,
-            stats_reporter=pipeline.stats_reporter,
-            wismesh=wismesh,
-        )
-        pipeline.on_packet(upstream.send_packet)
         await upstream.start()
 
         nodeinfo_broadcaster = _build_nodeinfo_broadcaster(config, tx_service)
@@ -448,6 +442,20 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         app.mount("/", StaticFiles(directory=str(static_dir), html=True))
 
     return app
+
+
+def _build_upstream(config: AppConfig, identity: DeviceIdentity,
+                    pipeline: PipelineCoordinator) -> UpstreamClient:
+    """Attach independent public inputs before any capture source starts."""
+    client = UpstreamClient(
+        config.upstream, identity, stats_reporter=pipeline.stats_reporter,
+        settings=config, crypto=pipeline._crypto,
+    )
+    pipeline.on_packet(client.send_packet)
+    if config.upstream.enabled is True and config.reporting_device_id:
+        for source in _find_meshcore_sources(pipeline):
+            source.set_public_log_callback(client.offer_log)
+    return client
 
 
 def _build_pipeline(config: AppConfig) -> PipelineCoordinator:
@@ -1631,7 +1639,7 @@ def _init_routes(
     upstream_config_routes.init_routes(config=config)
     device_config_routes.init_routes(config=config, identity=identity)
     gps_status.init_routes(location_source=coord.location_source)
-    system_config_routes.init_routes(config=config)
+    system_config_routes.init_routes(config=config, meshcore_sources=_find_meshcore_sources(coord))
     meshcore_config_routes.init_routes(config=config, tx_service=tx_service)
     meshcore_firmware_routes.init_routes(
         config=config,

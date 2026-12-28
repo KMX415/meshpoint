@@ -120,22 +120,36 @@ def test_new_radio_provisions_once(tmp_path, has_preset):
 
 @pytest.mark.parametrize("platform,fail", [
     ("node", ""), ("pimesh", ""), ("gateway", ""), ("node", "pip"), ("node", "migration"),
+    ("gateway", "quarantine"), ("gateway", "verify"), ("gateway", "check"),
 ])
 def test_dashboard_apply_requires_success_and_limits_hal_patch(tmp_path, platform, fail):
     app = tmp_path / APP
+    (app / ".git").mkdir(parents=True)
     put(app / "requirements.txt")
     put(tmp_path / "opt/sx1302_hal/libloragw/src/loragw_sx1302.c", "unpatched")
     put(app / "scripts/patch_hal.sh", "echo patch >> calls\n")
-    for name, stage in (("pip", "pip"), ("python", "migration")):
-        exe = app / "venv/bin" / name
-        put(exe, f'#!/bin/bash\necho "{stage} $*" >> calls\n'
-                 f'[[ "$FAIL" != {stage} ]] || exit 1\necho "$PLATFORM"\n')
-        exe.chmod(0o755)
+    put(app / "scripts/verify_runtime.py")
+    exe = app / "venv/bin/python"
+    put(exe, r"""#!/bin/bash
+case "$*" in
+  *" -m pip install "*) stage=pip ;;
+  *" -m pip check "*) stage=check ;;
+  *"upgrade_platform.py --activate") stage=migration ;;
+  *"--quarantine") stage=quarantine ;;
+  *"verify_runtime.py") stage=verify ;;
+  *) exit 9 ;;
+esac
+echo "$stage $*" >> calls
+[[ "$FAIL" != "$stage" ]] || exit 1
+echo "$PLATFORM"
+""")
+    exe.chmod(0o755)
     result, calls = run(tmp_path, "apply_finish.sh", platform=platform, fail=fail)
     assert result.returncode == (1 if fail else 0), result.stderr
-    assert calls and calls[0].startswith("pip ")
-    assert any("upgrade_platform.py --activate" in c for c in calls) == (fail != "pip")
-    assert ("patch" in calls) == (platform == "gateway")
+    steps = ["pip", "check", "quarantine", "verify", "migration"]
+    expected = steps[:steps.index(fail) + 1] if fail else steps
+    assert [c.split()[0] for c in calls if c.split()[0] in steps] == expected
+    assert ("patch" in calls) == (platform == "gateway" and not fail)
     services = [c for c in calls if c.startswith("systemctl ")]
     assert services == ([] if fail else ["systemctl restart meshpoint"])
     if not fail:

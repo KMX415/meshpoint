@@ -80,6 +80,8 @@ relay:
   max_relay_rssi: -50.0
 
 upstream:
+  # Public LongFast traffic and signed public MeshCore adverts only.
+  # Set enabled to false to stop uploads. Keep the API key for activation.
   enabled: true
   url: "wss://api.meshradar.io"
   reconnect_interval_seconds: 10
@@ -105,8 +107,8 @@ transmit:
   position:
     interval_minutes: 15
     startup_delay_seconds: 180
-    # LoRa mesh POSITION packets (Meshtastic app map). Meshradar fleet pin
-    # always uses device.latitude/longitude above, not live GPS.
+    # Meshtastic POSITION broadcasts. Other receivers can report a public
+    # broadcast to Meshradar at the precision chosen here.
     coordinate_source: "static"   # static | live (live needs gpsd/uart source)
     location_precision: "approximate"  # exact | approximate | none (both sources)
 
@@ -173,8 +175,8 @@ mqtt_secondary:
 
 location:
   # Where live GPS fixes come from (skyplot + optional mesh POSITION).
-  # Registered coordinates for Meshradar live in device.latitude/longitude
-  # and are not overwritten by gpsd.
+  # gpsd leaves the saved device.latitude/longitude pin unchanged.
+  # Meshradar registration sends only the device ID.
   #   static : use device.latitude/longitude/altitude (default)
   #   gpsd   : poll a local or remote gpsd daemon for live fixes
   #   uart   : reserved (RAK Pi HAT GPS, not yet wired)

@@ -17,63 +17,64 @@ and [Configuration > MQTT](CONFIGURATION.md#mqtt-feed).
 | Transport | WebSocket to `wss://api.meshradar.io` | MQTT/TCP to broker (default `mqtt.meshtastic.org:1883`) |
 | Auth | API key from your Meshradar account | Separate broker credentials, community defaults on primary only |
 | Dual protocol | Yes (Meshtastic + MeshCore) | Yes (Meshtastic protobuf, MeshCore JSON) |
-| Packets sent | All decoded packets | Only packets on channels in `publish_channels` allowlist |
-| Encrypted packets | Sent (with metadata, no plaintext) | **Never sent** |
-| Heartbeats | Yes (5 min) for fleet status | No |
-| Where it appears | Meshradar dashboard, fleet, map, leaderboard | meshmap.net, Liam Cottle, NHmesh, your HA dashboard |
-| Remote commands | Yes (ping, status, restart) | No |
+| Packets sent | Eligible public LongFast packets and public MeshCore advertisements | Only packets on channels in `publish_channels` allowlist |
+| Undecodable packets | Excluded | **Never sent** |
+| Heartbeats | Device ID and timestamp every 9 minutes while connected | No |
+| Where it appears | Meshradar map and packet history on a compatible server | meshmap.net, Liam Cottle, NHmesh, your HA dashboard |
+| Remote commands | No | No |
 | Cost to operator | Free for personal use | Free (public broker) or your own broker |
 
 ---
 
 ## Meshradar Cloud Uplink
 
-Enabled by default after you run `sudo meshpoint setup` and paste an API
-key. The Meshpoint maintains a WebSocket to `wss://api.meshradar.io`,
-sends a heartbeat every 5 minutes, streams decoded packets, and accepts
-remote commands.
+New setups enable the uplink by default. Meshpoint uses a secure WebSocket
+(`wss://api.meshradar.io` by default). Keep your API key private. If you
+change the server host or port, supply the key for the new destination.
+The server must support public radio uploads. A connection alone does
+not confirm that packets have reached the map.
 
 ### What gets sent
 
-- Decoded packet metadata (sender, timestamp, RSSI, SNR, hop count, packet
-  type, channel name, decoded payload)
-- Encrypted packet metadata (sender, timestamp, RSSI, SNR, hop count, the
-  fact that it was on an unknown channel) **without** plaintext content
-- Periodic heartbeat with device status, capture stats, node roster
-  changes since the last heartbeat
-- Responses to remote commands (status snapshots, log tails, etc.)
+Meshpoint registers with its device ID and sends a timestamped heartbeat
+every nine minutes while connected. Registration omits the dashboard name
+and saved coordinates. Heartbeats omit the node roster, statistics and logs.
+The uplink does not accept remote commands.
+
+- **Meshtastic.** Only the main concentrator receiver qualifies. Meshpoint
+  checks the original radio frame against the default public LongFast key
+  and channel hash. It can report broadcast positions, broadcast NodeInfo
+  and text. **Text addressed to one node with the public LongFast key is
+  eligible, too.** Anyone with the public key can read that text. Use a
+  PKI direct message or private channel for private conversations.
+- **MeshCore.** A USB serial companion can report a fresh, signed public
+  advertisement received as an unscoped flood. Meshpoint sends the original
+  receive record. Zero-hop and scoped advertisements, contact exports,
+  contact messages and group messages are excluded.
+- **Signal and location.** Uploads include the device ID, timestamp and
+  original radio evidence, with last-hop signal readings when available.
+  An eligible public position can appear at the precision broadcast over
+  the air. A MeshCore advertisement without coordinates supplies no position.
 
 ### Privacy posture
 
-- All communication is TLS (WebSocket Secure).
-- Your API key is the per-device credential. Treat it like a password.
-- Encrypted packets that the Meshpoint could not decrypt are reported as
-  `ENCRYPTED` with their sender/signal metadata, but the encrypted payload
-  itself is not sent.
-- Decrypted private channel traffic (using PSKs you configured in
-  `meshtastic.channel_keys`) **is** sent to Meshradar. If you do not want
-  your private traffic on the cloud, do not configure those keys, or run
-  with `upstream.enabled: false`.
+Meshpoint excludes private channels, PKI messages, unknown or ambiguous
+channel matches, MQTT traffic, additional receive networks and decoded-only
+inputs from this uplink. Meshtastic serial and daemon sources and MeshCore
+TCP connections cannot supply the required evidence. Adding a private
+key for local decoding does not authorize uploads to Meshradar.
+
+Public broadcasts can reach other gateways even when your own uplink
+is disabled. Review **Configuration → GPS** before broadcasting a position.
+MQTT has its own channel allowlist and location controls on each connection.
 
 ### Running offline (no Meshradar cloud)
 
-Set `upstream.enabled: false` in `local.yaml`. The Meshpoint never opens
-an upstream connection and never transmits any packet, heartbeat, or
-telemetry to meshradar.io. Capture, decoding, dashboard, MQTT, and
-storage all keep working.
-
-> The service still requires a valid `auth_token` at startup as a guardrail.
-> Run the setup wizard once with a Meshradar API key, then flip
-> `upstream.enabled: false`.
-
-### Why use it
-
-- Multi-site mesh intelligence: see all your Meshpoints (and friends')
-  on a shared map.
-- Fleet management: remotely check status, restart the service, pull logs.
-- Long-term packet history beyond what your Pi's SD card can hold.
-- Public leaderboard, Meshpoint and node profile pages, range and
-  coverage analytics.
+Set `upstream.enabled: false` in `local.yaml` and restart Meshpoint.
+Keep the API key in `upstream.auth_token` because the service still checks
+activation at startup. Local capture, decoding, dashboard and storage
+continue to work. Disable both MQTT connections separately if you want
+to stop broker publishing as well.
 
 ---
 
@@ -282,8 +283,9 @@ Subscriber databases and archives must be handled separately.
 The optional native MapReport below is a separate, explicit publication of this
 Meshpoint's own configured position and uses `map_report_position_precision`.
 
-Full-precision location is always available on the Meshradar dashboard
-(if upstream is enabled) regardless of this MQTT setting.
+MQTT location precision affects that broker only. Meshradar uses the
+position in eligible public radio packets, which may have a different
+precision or omit the location entirely.
 
 ### Official Meshtastic map
 

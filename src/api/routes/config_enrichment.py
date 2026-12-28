@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
+from src.api.routes.upstream_config_routes import build_upstream_status
 from src.capture.meshtasticd_module_preset import (
     list_module_presets,
     module_id_from_preset_filename,
@@ -37,7 +38,6 @@ def enrich_config_payload(
     location = cfg.location
     mc_usb = capture.meshcore_usb
 
-    token = (upstream.auth_token or "").strip()
     platform = device.platform or "gateway"
     base["dashboard"] = {"map_tile_url": cfg.dashboard.map_tile_url}
     base["device"] = {
@@ -54,12 +54,7 @@ def enrich_config_payload(
         base["device"].update(radio_hat=device.radio_hat, radio_protocol=device.radio_protocol)
     elif platform == "node":
         base["platform_ui"] = {"variant": "wismesh_node"}
-    base["upstream"] = {
-        "url": upstream.url,
-        "reconnect_interval_seconds": upstream.reconnect_interval_seconds,
-        "buffer_max_size": upstream.buffer_max_size,
-        "auth_token_set": bool(token),
-    }
+    base["upstream"] = build_upstream_status(upstream)
     base["storage"] = {
         "database_path": storage.database_path,
         "max_packets_retained": storage.max_packets_retained,
