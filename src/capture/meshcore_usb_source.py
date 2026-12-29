@@ -263,7 +263,7 @@ class MeshcoreUsbCaptureSource(CaptureSource):
         self.late_attach = False
         self._probe_counts.clear()
         try:
-            self._resolved_port = await self._resolve_port() or self._resolved_port
+            self._resolved_port = await self._resolve_port()
             if self._resolved_port and not self._connected:
                 await self._connect(self._resolved_port)
         except (Exception, asyncio.CancelledError):
@@ -540,7 +540,7 @@ class MeshcoreUsbCaptureSource(CaptureSource):
                 delay = min(delay * 2, _RECONNECT_MAX_DELAY_SECONDS)
                 if self._resolved_port is None:
                     # No companion yet. Never pulse an unidentified candidate.
-                    self._resolved_port = await self._resolve_port() or self._resolved_port
+                    self._resolved_port = await self._resolve_port()
                     if self._connected:
                         return
                     continue

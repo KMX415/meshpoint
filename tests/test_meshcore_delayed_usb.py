@@ -320,26 +320,40 @@ async def test_first_companion_is_remembered_when_its_connection_fails(swap, fai
 
 
 @pytest.mark.parametrize("late", [False, True])
-async def test_first_companion_that_goes_silent_is_reset(swap, late):
-    def first(connection, **kwargs):
+@pytest.mark.parametrize("failure", [
+    {"return_value": SimpleNamespace(type=EventType.ERROR)},
+    {"side_effect": asyncio.TimeoutError},
+    {"side_effect": OSError("unplugged")},
+], ids=["error", "timeout", "disconnect"])
+async def test_first_connection_waits_for_device_info(swap, failure, late):
+    def unverified(connection, **kwargs):
         device = swap.connect(connection, **kwargs)
-        device.commands.send_device_query.side_effect = OSError("silent")
-        swap.radios[PORT] = None
-        swap.sdk.side_effect = swap.connect
+        device.commands.send_device_query.configure_mock(**failure)
         return device
 
-    swap.sdk.side_effect = first
-    swap.reset.side_effect = lambda *a: swap.radios.update({PORT: OURS})
+    swap.sdk.side_effect = unverified
     source = usb.MeshcoreUsbCaptureSource()
+    callback = AsyncMock()
+    source.set_connected_callback(callback)
     source._companion_boot_time = 0
     if not late:
         swap.radios[PORT] = OURS
     await source.start()
-    swap.radios.setdefault(PORT, OURS)
+    swap.radios[PORT] = OURS
     try:
+        await asyncio.sleep(0.1)
+        assert not source.connected and len(swap.handles) > 2
+        assert swap.fetching() == []
+        callback.assert_not_awaited()
+        swap.reset.assert_not_called()
+        # It is still the companion to wait for, wherever it comes back.
+        swap.sdk.side_effect = swap.connect
+        swap.radios.clear()
+        swap.radios.update({PORT: OTHER, SECOND: OURS})
         await asyncio.wait_for(source._reconnect_task, 2)
-        assert source.connected
-        swap.reset.assert_called_once()
+        await asyncio.sleep(0)
+        assert source.connected and swap.fetching() == [SECOND]
+        callback.assert_awaited_once()
     finally:
         await source.stop()
 
