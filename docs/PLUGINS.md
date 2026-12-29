@@ -210,7 +210,9 @@ Use the handle on both sides of a multi-frame exchange.
   radio completion, or `uncertain` if completion could not be established
   after submission. Only `completed` sets `result.success`. Start local
   retry timing there. Use protocol acknowledgments for peer delivery.
-  Uncertain sends consume the HAL-calculated airtime conservatively.
+  Uncertain sends consume the same duty budget as completed sends.
+  Use the returned `airtime_ms` for accounting. It includes Meshpoint's
+  correction for affected SF11 and SF12 HAL estimates.
   Cancelling an await cannot recall an already submitted packet.
 
 ## Receiver regions and local channels
