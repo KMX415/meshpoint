@@ -1,4 +1,4 @@
-"""Tests for the enriched heartbeat payload in upstream_client.py."""
+"""Local stats stay available while the public heartbeat contains only status."""
 
 import unittest
 
@@ -31,12 +31,11 @@ class TestBuildHeartbeat(unittest.TestCase):
         client = UpstreamClient(self.config, self.identity, stats_reporter=reporter)
         heartbeat = client._build_heartbeat()
         self.assertEqual(heartbeat["type"], "heartbeat")
-        self.assertIn("stats", heartbeat)
-        self.assertEqual(heartbeat["stats"]["total_packets"], 0)
-        self.assertEqual(heartbeat["packets_since_last"], 0)
+        self.assertEqual(set(heartbeat), {"type", "device_id", "timestamp"})
+        self.assertEqual(reporter.build_report()["total_packets"], 0)
         self.assertNotIn("nodes", heartbeat)
 
-    def test_heartbeat_includes_stats(self):
+    def test_only_local_report_includes_stats(self):
         reporter = StatsReporter()
         reporter.record_packet("meshtastic", "text", -90.0, 5.0, 3, 3)
         reporter.record_packet("meshcore", "position", -100.0, -2.0, 0, 0)
@@ -44,22 +43,24 @@ class TestBuildHeartbeat(unittest.TestCase):
         client = UpstreamClient(self.config, self.identity, stats_reporter=reporter)
         heartbeat = client._build_heartbeat()
 
-        stats = heartbeat["stats"]
+        self.assertEqual(set(heartbeat), {"type", "device_id", "timestamp"})
+        stats = reporter.build_report()
         self.assertEqual(stats["total_packets"], 2)
         self.assertEqual(stats["protocols"]["meshtastic"], 1)
         self.assertEqual(stats["protocols"]["meshcore"], 1)
-        self.assertEqual(heartbeat["packets_since_last"], 2)
+        self.assertNotIn("packets_since_last", heartbeat)
 
-    def test_heartbeat_includes_nodes(self):
+    def test_only_local_report_includes_nodes(self):
         reporter = StatsReporter()
         reporter.record_node({"node_id": "abc123", "long_name": "TestNode"})
 
         client = UpstreamClient(self.config, self.identity, stats_reporter=reporter)
         heartbeat = client._build_heartbeat()
 
-        self.assertIn("nodes", heartbeat)
-        self.assertEqual(len(heartbeat["nodes"]), 1)
-        self.assertEqual(heartbeat["nodes"][0]["node_id"], "abc123")
+        self.assertNotIn("nodes", heartbeat)
+        roster = reporter.build_node_roster()
+        self.assertEqual(len(roster), 1)
+        self.assertEqual(roster[0]["node_id"], "abc123")
 
     def test_heartbeat_no_nodes_key_when_empty(self):
         reporter = StatsReporter()
@@ -67,7 +68,7 @@ class TestBuildHeartbeat(unittest.TestCase):
         heartbeat = client._build_heartbeat()
         self.assertNotIn("nodes", heartbeat)
 
-    def test_heartbeat_includes_rssi_histogram(self):
+    def test_only_local_report_includes_rssi_histogram(self):
         reporter = StatsReporter()
         reporter.record_packet("meshtastic", "text", -70.0, 5.0, 3, 3)
         reporter.record_packet("meshtastic", "text", -95.0, 3.0, 3, 3)
@@ -77,13 +78,14 @@ class TestBuildHeartbeat(unittest.TestCase):
         client = UpstreamClient(self.config, self.identity, stats_reporter=reporter)
         heartbeat = client._build_heartbeat()
 
-        hist = heartbeat["stats"]["rssi_histogram"]
+        self.assertNotIn("stats", heartbeat)
+        hist = reporter.build_report()["rssi_histogram"]
         self.assertEqual(hist["excellent"], 1)
         self.assertEqual(hist["good"], 1)
         self.assertEqual(hist["fair"], 1)
         self.assertEqual(hist["weak"], 1)
 
-    def test_heartbeat_includes_farthest_direct(self):
+    def test_only_local_report_includes_farthest_direct(self):
         reporter = StatsReporter()
         reporter.record_farthest_direct(
             source_id="far_node",
@@ -96,7 +98,8 @@ class TestBuildHeartbeat(unittest.TestCase):
         client = UpstreamClient(self.config, self.identity, stats_reporter=reporter)
         heartbeat = client._build_heartbeat()
 
-        fd = heartbeat["stats"]["farthest_direct"]
+        self.assertNotIn("stats", heartbeat)
+        fd = reporter.build_report()["farthest_direct"]
         self.assertGreater(fd["miles"], 0)
         self.assertEqual(fd["node_id"], "far_node")
 

@@ -33,8 +33,9 @@ class MeshcoreChannelSync:
 
     async def sync(
         self, channel_keys: dict, *, verify: bool = False, clear_extras: bool = True,
+        read_only: bool = False,
     ) -> frozenset[int]:
-        """Probe device slots, then set or clear user slots as needed."""
+        """Automatic sync may verify or fill empty slots. Only a full sync can replace them."""
         try:
             from meshcore import EventType
         except ImportError:
@@ -46,7 +47,6 @@ class MeshcoreChannelSync:
         if verify and len(channel_keys) > MESHCORE_MAX_USER_CHANNELS:
             raise ValueError("Too many MeshCore channels")
         max_slots = MESHCORE_MAX_DEVICE_SLOTS
-        device_slots = await self._probe_slots(EventType, max_slots)
         desired = list(channel_keys.items())
         if len(desired) > MESHCORE_MAX_USER_CHANNELS:
             logger.warning(
@@ -56,7 +56,13 @@ class MeshcoreChannelSync:
             )
             desired = desired[:MESHCORE_MAX_USER_CHANNELS]
 
-        failed = await self._write_desired(desired, device_slots, EventType)
+        count = max_slots if clear_extras else 1 + len(desired)
+        device_slots = await self._probe_slots(EventType, count)
+        if read_only:
+            return self._matching_slots(desired, device_slots)
+        failed = await self._write_desired(
+            desired, device_slots, EventType, empty_only=not clear_extras,
+        )
         if clear_extras:
             await self._clear_extras(1 + len(desired), max_slots, device_slots)
 
@@ -139,11 +145,18 @@ class MeshcoreChannelSync:
         desired: list[tuple[str, str]],
         device_slots: dict[int, tuple[str, bytes]],
         event_type_cls: Any,
+        *,
+        empty_only: bool,
     ) -> set[int]:
         failed = set()
         for user_idx, (name, key_hex) in enumerate(desired):
             slot = user_idx + 1
             secret = companion_secret(name, key_hex)
+            if empty_only:
+                # An unreadable slot is not evidence of a blank one. A matching
+                # slot is verified by readback below without rewriting it.
+                if secret is None or device_slots.get(slot) != ("", bytes(16)):
+                    continue
             if secret is None:
                 # Clear rather than skip so the slot cannot keep an older secret.
                 logger.warning(

@@ -9,7 +9,8 @@ import time
 from contextlib import contextmanager
 from typing import Iterator
 
-from src.cli.hardware_detect import HardwareReport
+from src.capture.meshcore_usb_detect import serial_port_available
+from src.cli.hardware_detect import HardwareReport, meshcore_exclusions
 
 logger = logging.getLogger(__name__)
 
@@ -66,9 +67,17 @@ def maybe_add_meshcore_usb(
     choose_fn,
 ) -> None:
     """Offer to enable MeshCore USB monitoring if USB serial ports exist."""
+    if not report.meshcore_usb_candidates:
+        return
+    excluded = meshcore_exclusions()
+    if excluded is None:
+        return
+    # Setup selects Meshtastic capture after the scan, before saving local.yaml.
     capture_port = config.get("capture", {}).get("serial_port")
+    if capture_port:
+        excluded = excluded.union({capture_port})
     candidates = [
-        p for p in report.meshcore_usb_candidates if p != capture_port
+        p for p in report.meshcore_usb_candidates if serial_port_available(p, excluded)
     ]
 
     if not candidates:
@@ -91,10 +100,6 @@ def maybe_add_meshcore_usb(
         print()
         return
 
-    sources = config.setdefault("capture", {}).setdefault("sources", [])
-    if "meshcore_usb" not in sources:
-        sources.append("meshcore_usb")
-
     if len(candidates) == 1:
         chosen_port = candidates[0]
     else:
@@ -102,6 +107,13 @@ def maybe_add_meshcore_usb(
             "Select MeshCore USB port:", candidates
         )
 
+    if not serial_port_available(chosen_port, excluded):
+        print("        USB port assignment changed. Skipping MeshCore setup.")
+        return
+
+    sources = config.setdefault("capture", {}).setdefault("sources", [])
+    if "meshcore_usb" not in sources:
+        sources.append("meshcore_usb")
     config["capture"].setdefault("meshcore_usb", {})["serial_port"] = (
         chosen_port
     )
@@ -109,7 +121,7 @@ def maybe_add_meshcore_usb(
     print()
 
     selected_region = config.get("radio", {}).get("region", "US")
-    configure_meshcore_radio(chosen_port, selected_region, confirm_fn)
+    configure_meshcore_radio(chosen_port, selected_region, confirm_fn, excluded=excluded)
 
 
 def configure_meshcore_radio(
@@ -117,6 +129,8 @@ def configure_meshcore_radio(
     region: str = "US",
     confirm_fn=None,
     prompt_float_fn=None,
+    *,
+    excluded: frozenset[str] = frozenset(),
 ) -> None:
     """Configure the MeshCore companion's radio frequency.
 
@@ -139,7 +153,10 @@ def configure_meshcore_radio(
     if prompt_float_fn is None:
         from src.cli.setup_wizard import _prompt_float as prompt_float_fn
 
-    with _release_serial_port():
+    with _release_serial_port() as released:
+        if not released or not serial_port_available(port, excluded):
+            print("        USB port unavailable. Skipping MeshCore configuration.")
+            return
         print("        Querying companion radio settings...")
         status = query_radio(port)
 
@@ -196,6 +213,9 @@ def configure_meshcore_radio(
 
         print(f"        Setting radio to {freq} MHz / BW{bw} / SF{sf} / CR{cr}...")
 
+        if not serial_port_available(port, excluded):
+            print("        USB port assignment changed. Skipping MeshCore configuration.")
+            return
         ok = configure_radio(port, freq, bw, sf, cr)
         if not ok:
             print("        Failed to configure radio. Check the device and retry.")
@@ -205,7 +225,7 @@ def configure_meshcore_radio(
         print("        Radio configured. Companion is rebooting...")
         time.sleep(_REBOOT_VERIFY_DELAY_SECONDS)
 
-        verified = verify_radio(port)
+        verified = verify_radio(port) if serial_port_available(port, excluded) else None
         if verified:
             print(f"        Verified: {verified.summary()}")
         else:

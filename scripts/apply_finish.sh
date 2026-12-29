@@ -10,7 +10,8 @@ set -euo pipefail
 
 MESHPOINT_DIR="${MESHPOINT_DIR:-/opt/meshpoint}"
 SERVICE="${MESHPOINT_SERVICE:-meshpoint}"
-PIP="${MESHPOINT_DIR}/venv/bin/pip"
+PYTHON="$MESHPOINT_DIR/venv/bin/python"
+CHECK="$MESHPOINT_DIR/scripts/verify_runtime.py"
 REQ="${MESHPOINT_DIR}/requirements.txt"
 
 log() {
@@ -26,14 +27,18 @@ trap 'log "failed near line ${LINENO}; automatic restart withheld"' ERR
 # service process; stop kills the unit cgroup and terminates us before
 # pip or restart can finish. Restart at the end stops the concentrator.
 
-if [[ ! -x "$PIP" || ! -f "$REQ" ]]; then
-    log "Missing installed venv or requirements; automatic restart withheld"
+if [[ ! -x "$PYTHON" || ! -f "$REQ" || ! -f "$CHECK" ]]; then
+    log "Missing installed venv or release files. Automatic restart withheld."
     exit 1
 fi
 log "Refreshing Python dependencies"
-"$PIP" install --upgrade pip -q
-"$PIP" install -r "$REQ" -q
-"$PIP" install pyserial -q
+"$PYTHON" -IB -m pip install --disable-pip-version-check --no-input -q -r "$REQ" pyserial
+"$PYTHON" -IB -m pip check --disable-pip-version-check
+
+# Only move generated siblings after the dependencies resolve. The service
+# keeps running until the stock platform migrations have also succeeded.
+"$PYTHON" -IB "$CHECK" --quarantine
+"$PYTHON" -IB "$CHECK"
 
 log "Running post_update migrations"
 /bin/bash "${MESHPOINT_DIR}/scripts/post_update.sh"

@@ -215,7 +215,7 @@ class MeshcoreConfigCard {
                         ? (transmitOff
                             ? 'USB capture is active. Companion controls require native TX and a service restart.'
                             : 'USB capture is active, but companion controls are currently unavailable.')
-                        : 'Enable the USB capture source above, plug in a companion (Heltec V3/V4, T-Beam, ...), then restart the service.'}
+                        : 'Plug in the companion. Auto-detect retries in the background. If several USB devices are connected, select the companion above. Restart the service after changing USB settings.'}
                 </p>
             </div>
         `;

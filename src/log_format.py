@@ -344,7 +344,7 @@ def print_banner(config: AppConfig) -> None:
         ("Frequency", _region_frequency_line(config)),
     ]
     if upstream.enabled:
-        info_lines.append(("Upstream", upstream.url))
+        info_lines.append(("Upstream", "enabled"))
     else:
         info_lines.append(("Upstream", f"{DIM}disabled{RESET}"))
     info_lines.append(("Dashboard", f"http://{_local_ip()}:{dashboard.port}"))

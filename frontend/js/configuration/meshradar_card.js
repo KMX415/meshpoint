@@ -9,6 +9,7 @@ class MeshradarConfigCard {
     constructor(api) {
         this._api = api;
         this._root = null;
+        this._urlRedacted = false;
         this._tokenDirty = false;
     }
 
@@ -69,7 +70,13 @@ class MeshradarConfigCard {
 
     render(config) {
         const up = (config && config.upstream) || {};
-        if (this._url) this._url.value = up.url || 'wss://api.meshradar.io';
+        this._urlRedacted = up.url_redacted === true;
+        if (this._url) {
+            this._url.value = this._urlRedacted ? '' : (up.url || 'wss://api.meshradar.io');
+            this._url.placeholder = this._urlRedacted
+                ? 'Leave blank to keep current server'
+                : 'wss://api.meshradar.io';
+        }
         if (this._reconnect) {
             this._reconnect.value = up.reconnect_interval_seconds ?? 10;
         }
@@ -85,19 +92,20 @@ class MeshradarConfigCard {
 
     async _onSubmit(event) {
         event.preventDefault();
+        const url = this._url.value.trim();
+        const token = this._tokenDirty ? this._token.value.trim() : '';
         const payload = {
-            url: this._url.value.trim(),
             reconnect_interval_seconds: Number(this._reconnect.value),
             buffer_max_size: Number(this._buffer.value),
-            auth_token_unchanged: !this._tokenDirty,
+            auth_token_unchanged: !token,
         };
-        if (this._tokenDirty) {
-            payload.auth_token = this._token.value;
-        }
+        if (!this._urlRedacted || url) payload.url = url;
+        if (token) payload.auth_token = token;
         this._setStatus('pending', 'Saving…');
         const result = await this._api.put('/api/config/upstream', payload);
         if (result) {
             this._setStatus('success', 'Saved.');
+            if (result.upstream) this.render(result);
             this._tokenDirty = false;
             if (this._token) this._token.value = '';
             this._api.signalRestart('Meshradar uplink settings updated.');

@@ -35,6 +35,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable, Optional
 
+import yaml
+
+from src.api.update.identity import IdentityError, prepare_rollback_identity
+from src.config import AppConfig
 from src.api.dangerous.handlers import (
     schedule_detached_apply_finish,
     schedule_systemctl_restart,
@@ -106,6 +110,7 @@ class UpdateApplier:
         runner: Runner = shell_runner,
         rollback_state_path: Path | None = None,
         wismesh: bool = False,
+        config: AppConfig | None = None,
     ) -> None:
         self._repo_path = repo_path
         self._install_script = install_script
@@ -113,6 +118,7 @@ class UpdateApplier:
         self._service_name = service_name
         self._runner = runner
         self._wismesh = wismesh
+        self._config = config
         self._rollback_state_path = (
             rollback_state_path or DEFAULT_ROLLBACK_STATE_PATH
         )
@@ -202,6 +208,38 @@ class UpdateApplier:
                     failed_step=log[-1]["step"], log=log,
                 )
             sha = pinned
+        cfg = self._config
+        if (cfg is not None and cfg.upstream.enabled is True
+                and cfg.device.device_id is None and cfg.reporting_device_id):
+            # Both dashboard routes share this boundary. The old finisher is
+            # already in charge after reset, too late for an ID migration.
+            try:
+                if not re.fullmatch(r"[0-9a-fA-F]{4,64}", sha):
+                    raise IdentityError()
+                target = self._resolve_rollback_object(f"{sha}^{{commit}}")
+                if not target:
+                    raise IdentityError()
+                marker = self._resolve_rollback_object(f"{target}:src/provisioned_identity.py")
+                prepare_rollback_identity(cfg, supports_sidecar=bool(marker))
+                sha = target
+            except (OSError, ValueError, yaml.YAMLError, subprocess.TimeoutExpired):
+                label = "rollback identity"
+                detail = {
+                    "command": "Check reporting and radio identity",
+                    "returncode": 1,
+                    "stdout": "",
+                    "stderr": (
+                        "Cannot safely preserve the provisioned device ID. "
+                        "Use a rollback revision with reporting ID support."
+                    ),
+                }
+                if on_step:
+                    on_step(label, "error", detail)
+                return ApplyResult(
+                    success=False, duration_seconds=time.time() - start,
+                    pre_update_sha=sha, target_branch="rollback",
+                    failed_step=label, log=[{"step": label, **detail}],
+                )
         steps = [
             ApplyAttempt(
                 label="git reset",
@@ -235,6 +273,17 @@ class UpdateApplier:
             target_branch="rollback",
             log=log,
         )
+
+    def _resolve_rollback_object(self, spec: str) -> str | None:
+        rc, out, err = self._runner(
+            ["sudo", "git", "rev-parse", "--verify", "--quiet", "--end-of-options", spec],
+            self._repo_path, 30,
+        )
+        if rc == 1 and not err.strip():
+            return None
+        if rc or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", out.strip()):
+            raise IdentityError()
+        return out.strip()
 
     def _fetch_step(self, refspec: str) -> ApplyAttempt:
         return ApplyAttempt(

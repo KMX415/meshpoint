@@ -140,16 +140,24 @@ def detect_serial_ports() -> list[str]:
     return sorted(candidates)
 
 
-def detect_meshcore_usb_candidates() -> list[str]:
-    """Find USB serial ports that could be MeshCore devices.
+def meshcore_exclusions() -> frozenset[str] | None:
+    """Use the same active serial owners as the service, even while it is stopped."""
+    from src.capture.meshcore_usb_detect import reserved_serial_ports
+    from src.config import load_config
 
-    Returns all ttyUSB/ttyACM ports.  Actual MeshCore verification
-    happens at runtime when the capture source connects.
-    """
-    candidates = []
-    for pattern in ["/dev/ttyUSB*", "/dev/ttyACM*"]:
-        candidates.extend(glob.glob(pattern))
-    return sorted(candidates)
+    try:
+        return reserved_serial_ports(load_config())
+    except Exception:
+        print("  Cannot verify USB port assignments. Check your Meshpoint settings.")
+        return None
+
+
+def detect_meshcore_usb_candidates() -> list[str]:
+    """Offer only USB ports outside active Meshtastic and known GPS assignments."""
+    from src.capture.meshcore_usb_detect import find_serial_candidates
+
+    excluded = meshcore_exclusions()
+    return find_serial_candidates(excluded) if excluded is not None else []
 
 
 def check_libloragw() -> bool:

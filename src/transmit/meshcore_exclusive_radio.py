@@ -75,6 +75,8 @@ async def _open_companion(source: MeshcoreUsbCaptureSource, port: str, identity:
     # A blind DTR pulse could reset the replacement before we know its identity.
     # Own the transport from the start, including when the SDK handshake fails.
     _check_lease(source, port, identity)
+    if not source.port_available(port):
+        raise _LeaseEnded
     connection = create_serial_connection(
         port, source._baud_rate, compatibility=source._serial_compatibility,
     )

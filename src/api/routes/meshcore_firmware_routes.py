@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from contextlib import ExitStack
 from pathlib import Path
 from typing import AsyncIterator, Optional
 
@@ -32,6 +33,7 @@ from src.api.firmware.meshcore_firmware_catalog import (
     MeshcoreFirmwareAssetCatalog,
 )
 from src.api.firmware.nrf_flash_session import NrfFlashSession
+from src.capture.meshcore_usb_detect import reserved_serial_ports, serial_port_available
 from src.config import AppConfig
 
 logger = logging.getLogger(__name__)
@@ -204,6 +206,21 @@ def _match_meshcore_source(port: str):
     return "", None
 
 
+def _flash_port_available(port: str) -> bool:
+    return _config is not None and serial_port_available(port, reserved_serial_ports(_config))
+
+
+async def _pause_pending_discovery(source, cleanup: ExitStack) -> None:
+    # A waiting or reconnecting source can search every port. Keep it from
+    # probing a bootloader, but let the matched source stop/start under its
+    # own lock.
+    for other in _meshcore_sources:
+        if (other is not source and other.is_running and other.connection_type == "serial"
+                and other._auto_detect and not other._configured_port):
+            await other.discovery_lock.acquire()
+            cleanup.callback(other.discovery_lock.release)
+
+
 class FlashRequest(BaseModel):
     board: str
     port: str
@@ -239,6 +256,8 @@ async def flash_meshcore_stream(
             400, "Selected port is not a currently connected USB-serial device",
         )
     port = req.port
+    if not _flash_port_available(port):
+        raise HTTPException(409, "USB port is reserved or its ownership cannot be verified.")
     label, source = _match_meshcore_source(port)
 
     async def body() -> AsyncIterator[bytes]:
@@ -254,7 +273,7 @@ async def flash_meshcore_stream(
                 "erase_all": req.erase_all,
                 "upload_id": req.upload_id or None,
             },
-        ) as ctx:
+        ) as ctx, ExitStack() as cleanup:
             loop = asyncio.get_running_loop()
             uploaded = _uploads.resolve(req.upload_id) if req.upload_id else None
             fw = None
@@ -304,6 +323,19 @@ async def flash_meshcore_stream(
                     "stream": "stdout",
                     "text": f"Using MeshCore {fw['tag']} ({fw['flavor']}, {flash_method}).",
                 })
+
+            # The download or an in-flight discovery can change port ownership.
+            await _pause_pending_discovery(source, cleanup)
+            if not _flash_port_available(port) or _match_meshcore_source(port)[1] is not source:
+                ctx.set_result("error")
+                yield _ndjson({
+                    "type": "result",
+                    "result": {
+                        "returncode": -1, "success": False,
+                        "error": "USB port ownership changed. Rescan before flashing.",
+                    },
+                })
+                return
 
             if flash_method == "nrf_dfu":
                 package = uploaded

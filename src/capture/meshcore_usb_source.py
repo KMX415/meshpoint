@@ -17,11 +17,15 @@ import asyncio
 import json
 import logging
 import os
+import re
 import struct
 import time
+from contextlib import suppress
 from dataclasses import replace
 from typing import AsyncIterator, Optional
+from weakref import WeakSet
 
+from src.api.public_advert import candidate_after
 from src.capture.base import CaptureSource
 from src.capture.meshcore_serial import serial_identity
 from src.models.packet import Protocol, RawCapture
@@ -42,6 +46,121 @@ _MESHCORE_COMMAND_TIMEOUT_SECONDS = 12.0
 _HEALTH_CHECK_TIMEOUT_SECONDS = 15.0
 _RECONNECT_BASE_DELAY_SECONDS = 5
 _RECONNECT_MAX_DELAY_SECONDS = 60
+# Cover the initial boot window with bounded attempts. Keep watching for
+# new USB devices without repeatedly opening an unrelated, unchanged tty.
+_DISCOVERY_ATTEMPTS = 5
+_DISCOVERY_TIMEOUT_SECONDS = 5.0
+
+
+def _public_serial_target(port: str) -> str | None:
+    """Keep alias resolution local to reporting, independent of capture health."""
+    try:
+        target = os.path.realpath(port) if os.name == "posix" else port
+        if re.fullmatch(r"/dev/tty(?:USB|ACM)[0-9]+|COM[0-9]+", target):
+            return target
+    except (OSError, TypeError, ValueError):
+        pass
+    return None
+
+
+class _PublicLogSession:
+    """Observe one clean SDK serial session before asynchronous event dispatch."""
+
+    _used = WeakSet()
+
+    def __init__(self, source):
+        from meshcore import MeshCore
+        from meshcore.serial_cx import SerialConnection
+
+        self.source = source
+        self.mc = source._meshcore
+        self.cx = cx = self.mc.connection_manager.connection
+        if (
+            type(self.mc) is not MeshCore
+            or not isinstance(cx, SerialConnection)  # includes our CP210x subclass
+            or cx in self._used
+            or cx.header or cx.inframe or cx.frame_expected_size
+            or cx.reader is not self.mc._reader
+            or not callable(cx.reader.handle_rx)
+            or not callable(cx._disconnect_callback)
+            or not callable(cx.set_reader)
+            or not callable(cx.set_disconnect_callback)
+        ):
+            raise ValueError("No clean serial reader")
+        # Compare against the pre-open target even when attaching the observer
+        # later. A stable by-id alias can point elsewhere during a handshake.
+        self.target = source._public_target
+        if self.target is None:
+            raise ValueError("Unsupported serial port")
+        self.transport = cx.transport
+        self.serial = self.transport.serial
+        self.reader = cx.reader
+        self.disconnect = cx._disconnect_callback
+        self.loss_hook = self._loss
+        self.started = int(time.time())
+        if not self._live():
+            raise ValueError("Inactive serial connection")
+        self._used.add(cx)
+
+    def attach(self):
+        self.cx.set_reader(self)
+        self.cx.set_disconnect_callback(self.loss_hook)
+
+    def _live(self):
+        s, c, t = self.source, self.cx, self.transport
+        return (
+            s.connection_type == "serial" and s.is_running and s.connected
+            and s._meshcore is self.mc and self.mc.is_connected
+            and self.mc.connection_manager.connection is c
+            and self.mc.connection_manager.auto_reconnect is False
+            and c.transport is t and not t.is_closing()
+            and c._connected_event.is_set()
+            and t.serial is self.serial and self.serial.is_open
+            and s._resolved_port == c.port == self.serial.port
+            and (s._configured_port == c.port
+                 or (s._configured_port in (None, "") and s._auto_detect is True))
+            and self.target == s._public_target == _public_serial_target(c.port)
+        )
+
+    def active(self) -> bool:
+        if self.source._public_session is not self:
+            return False
+        try:
+            if (self.cx.reader is self and self.cx._disconnect_callback is self.loss_hook
+                    and self._live()):
+                return True
+        except Exception:
+            pass
+        self.detach()
+        return False
+
+    def detach(self):
+        if self.source._public_session is self:
+            self.source._public_session = None
+        # Revoke before restoring SDK callbacks. Never replace someone else's hook.
+        with suppress(Exception):
+            if self.cx.reader is self:
+                self.cx.set_reader(self.reader)
+        with suppress(Exception):
+            if self.cx._disconnect_callback is self.loss_hook:
+                self.cx.set_disconnect_callback(self.disconnect)
+
+    def _loss(self, *args, **kwargs):
+        self.detach()
+        return self.disconnect(*args, **kwargs)
+
+    def handle_rx(self, data):
+        # The SDK calls this synchronously and schedules the returned coroutine.
+        # Always delegate exactly once, even when publication is unavailable.
+        try:
+            if (self.active() and self.cx.inframe is data
+                    and self.cx.header == b">" + len(data).to_bytes(2, "little")
+                    and self.cx.frame_expected_size == len(data)
+                    and candidate_after(data, self.started)):
+                self.source._public_log_callback(self, bytes(data))
+        except Exception:
+            self.detach()
+        return self.reader.handle_rx(data)
 
 
 class MeshcoreUsbCaptureSource(CaptureSource):
@@ -73,10 +192,15 @@ class MeshcoreUsbCaptureSource(CaptureSource):
         self._companion_boot_time = companion_boot_time
         self._serial_compatibility = serial_compatibility
         self._exclude_ports = exclude_ports
-        self._companion_key: Optional[str] = None
-        self._wrong_companion = False
+        self.discovery_lock = asyncio.Lock()
+        self.late_attach = False
+        self._probe_counts: dict[str, tuple[int | None, int]] = {}
         self._meshcore = None
         self._serial_identity: str | None = None
+        # The first companion identified since start(). Kept across failed
+        # connections and retries, so another radio cannot take its place.
+        self._companion_key: str | None = None
+        self._wrong_companion = False
         # Only Set Radio binds recovery to a specific companion. Keep this
         # across failed retries until the original is fully attached again.
         self._radio_recovery_key: str | None = None
@@ -95,7 +219,11 @@ class MeshcoreUsbCaptureSource(CaptureSource):
         self._last_event_at: float = 0.0
         self._last_device_info: Optional[dict] = None
         self._on_connected_callback = None
+        self._connected_task: Optional[asyncio.Task] = None
         self._rx_log_callback = None
+        self._public_log_callback = None
+        self._public_session = None
+        self._public_target = None
         self._recent_raw_adverts = {}
         self._ack_callback = None
         self._command_lock = asyncio.Lock()
@@ -120,21 +248,27 @@ class MeshcoreUsbCaptureSource(CaptureSource):
         return self._running
 
     async def start(self) -> None:
-        port = await self._resolve_port()
-        if port is None:
-            # Expected when meshcore_usb is enabled in config but no
-            # companion is currently plugged in. Not an error condition,
-            # just a state. Plug in a device and restart the service to
-            # activate this source.
-            logger.info(
-                "No MeshCore USB device detected -- source idle "
-                "(plug in a companion and restart to activate)"
-            )
+        if self._running:
+            return
+        self._retire_public_session()
+        if self.connection_type == "serial" and not (self._configured_port or self._auto_detect):
             return
 
-        self._resolved_port = port
+        # The coordinator creates one reader. Keep it alive while waiting
+        # for the USB bus or for a companion that boots after the service.
         self._running = True
-        await self._connect(port)
+        self._resolved_port = None
+        self._companion_key = None
+        self._wrong_companion = False
+        self.late_attach = False
+        self._probe_counts.clear()
+        try:
+            self._resolved_port = await self._resolve_port() or self._resolved_port
+            if self._resolved_port and not self._connected:
+                await self._connect(self._resolved_port)
+        except (Exception, asyncio.CancelledError):
+            self._running = False
+            raise
 
         if self._connected:
             self._health_task = asyncio.create_task(
@@ -142,21 +276,17 @@ class MeshcoreUsbCaptureSource(CaptureSource):
             )
             return
 
-        # Initial handshake failed. The device may still be coming up
-        # (ESP32-S3 needs ~6-10s to be USB-ready after a reboot, longer
-        # than the meshcore library's 5s handshake timeout). Schedule a
-        # background reconnect with exponential backoff so the source
-        # recovers on its own without blocking service startup.
-        logger.info(
-            "MeshCore USB initial connect failed -- scheduling background "
-            "reconnect"
-        )
+        if not self._running:
+            return
+        self.late_attach = True
+        logger.info("Waiting for MeshCore companion in the background")
         self._reconnect_task = asyncio.create_task(
             self._reconnect_until_connected(),
             name="meshcore-initial-reconnect",
         )
 
     async def stop(self) -> None:
+        self._retire_public_session()
         self._running = False
         if self._reconnect_task:
             self._reconnect_task.cancel()
@@ -183,7 +313,7 @@ class MeshcoreUsbCaptureSource(CaptureSource):
         """
         try:
             await self._reconnect()
-            if self._connected:
+            if self._running and self._connected:
                 self._health_task = asyncio.create_task(
                     self._health_check_loop(), name="meshcore-health"
                 )
@@ -219,45 +349,27 @@ class MeshcoreUsbCaptureSource(CaptureSource):
 
     def _check_usb_presence(self) -> None:
         """Detect removed Linux USB nodes without probing or resetting the radio."""
-        if self._connected and self._port_missing():
+        if (self._connected and self._resolved_port
+                and self._resolved_port.startswith("/dev/")
+                and os.name == "posix" and not os.path.exists(self._resolved_port)):
             self._trigger_reconnect("USB device removed")
 
-    def _port_missing(self) -> bool:
-        return bool(
-            self._resolved_port
-            and self._resolved_port.startswith("/dev/")
-            and os.name == "posix"
-            and not os.path.exists(self._resolved_port)
-        )
+    def port_available(self, port: str) -> bool:
+        from src.capture.meshcore_usb_detect import serial_port_available
 
-    def _port_reserved(self) -> bool:
-        """Whether the port name now leads to another service's device."""
-        from src.capture.meshcore_usb_detect import is_same_port
+        return serial_port_available(port, self._exclude_ports)
 
-        return self.connection_type == "serial" and is_same_port(
-            self._resolved_port, self._exclude_ports
-        )
+    def _reset_if_available(self, port: str, baud: int) -> None:
+        # A queued reset can outlive a USB reassignment or a capture stop.
+        from src.capture.meshcore_dtr import pulse_dtr_reset
 
-    async def _search_port(self) -> Optional[str]:
-        """Look for the companion on every port; None if the port is fixed."""
-        from src.capture.meshcore_usb_detect import is_same_port
+        if (self._running and self._resolved_port == port
+                and self._radio_recovery_key is None and self.port_available(port)):
+            pulse_dtr_reset(port, baud)
 
-        if self.connection_type == "tcp" or self._configured_port:
-            return None
-        others: set[str] = set()
-        try:
-            return await self._resolve_port(others)
-        except Exception:
-            logger.warning(
-                "MeshCore USB port search failed; will retry", exc_info=True,
-            )
-            return None
-        finally:
-            # Another companion answered on our port, so do not reset it.
-            if is_same_port(self._resolved_port, others):
-                self._wrong_companion = True
-
-    async def _connect(self, port: str) -> None:
+    async def _connect(self, port: str, *, discovering: bool = False) -> None:
+        self._retire_public_session()
+        connection = None
         try:
             from meshcore import MeshCore, EventType
             from src.capture.meshcore_serial import create_serial_connection
@@ -268,6 +380,9 @@ class MeshcoreUsbCaptureSource(CaptureSource):
                 from meshcore.tcp_cx import TCPConnection
                 connection = TCPConnection(self._tcp_host, self._tcp_port)
             else:
+                if not self.port_available(port):
+                    return
+                self._public_target = _public_serial_target(port)
                 connection = create_serial_connection(
                     port, self._baud_rate, compatibility=self._serial_compatibility,
                 )
@@ -275,7 +390,10 @@ class MeshcoreUsbCaptureSource(CaptureSource):
                 connection,
                 default_timeout=_MESHCORE_COMMAND_TIMEOUT_SECONDS,
             )
-            response = await self._meshcore.connect()
+            if discovering:
+                response = await asyncio.wait_for(self._meshcore.connect(), _DISCOVERY_TIMEOUT_SECONDS)
+            else:
+                response = await self._meshcore.connect()
             if response is None:
                 await self._disconnect()
                 logger.error(
@@ -284,7 +402,6 @@ class MeshcoreUsbCaptureSource(CaptureSource):
                     "and that no other process is holding the port.",
                     port,
                 )
-                self._connected = False
                 return
 
             identity = serial_identity(response) if self.connection_type == "serial" else None
@@ -293,23 +410,30 @@ class MeshcoreUsbCaptureSource(CaptureSource):
                 logger.warning("Set Radio recovery waiting for the original MeshCore companion")
                 return
 
-            if self.connection_type == "serial":
-                # Another radio can take over the port name. Refuse it before
-                # any callback writes this companion's settings to it.
-                self._wrong_companion = bool(
-                    self._companion_key and identity != self._companion_key
+            if self._companion_key and identity != self._companion_key:
+                if port == self._resolved_port:
+                    self._wrong_companion = True
+                await self._disconnect()
+                logger.warning(
+                    "MeshCore device on %s is not the companion used before; "
+                    "not using it. Restart Meshpoint if you replaced the "
+                    "radio on purpose.", port,
                 )
-                if self._wrong_companion:
-                    await self._disconnect()
-                    logger.warning(
-                        "MeshCore device on %s is not the companion used "
-                        "before; not using it. Restart Meshpoint if you "
-                        "replaced the radio on purpose.",
-                        port,
-                    )
-                    return
+                return
+
+            if discovering and not identity:
+                await self._disconnect()
+                return
+            if identity:
+                # Remember it now: a later step can still fail.
                 self._companion_key = identity
-            await self._cache_device_info_on_connect()
+                self._resolved_port = port
+                self._wrong_companion = False
+            verified = await self._cache_device_info_on_connect()
+            if ((discovering and (not verified or not self._running))
+                    or (self.connection_type == "serial" and not self.port_available(port))):
+                await self._disconnect()
+                return
 
             for event_type in (
                 EventType.RX_LOG_DATA,
@@ -325,15 +449,17 @@ class MeshcoreUsbCaptureSource(CaptureSource):
                 self._subscriptions.append(sub)
 
             await self._meshcore.start_auto_message_fetching()
+            self._resolved_port = port
             self._serial_identity = identity
             self._radio_recovery_key = None
             self._connected = True
+            self._attach_public_session()
             logger.info(
                 "MeshCore USB source started on %s @ %d baud",
                 port, self._baud_rate,
             )
             if self._on_connected_callback:
-                asyncio.create_task(
+                self._connected_task = asyncio.create_task(
                     self._on_connected_callback(),
                     name="meshcore-on-connected",
                 )
@@ -342,6 +468,9 @@ class MeshcoreUsbCaptureSource(CaptureSource):
             raise
         except OSError as exc:
             await self._disconnect()
+            if discovering:
+                logger.debug("No MeshCore response during USB discovery")
+                return
             logger.warning(
                 "MeshCore USB unavailable on %s (%s); waiting for reconnect",
                 port, exc,
@@ -351,11 +480,24 @@ class MeshcoreUsbCaptureSource(CaptureSource):
             logger.exception(
                 "Failed to start MeshCore USB source on %s", port
             )
-            self._connected = False
+        finally:
+            # The SDK can skip transport teardown on an incomplete handshake.
+            if discovering and not self._connected and connection is not None:
+                try:
+                    await asyncio.wait_for(connection.disconnect(), timeout=5)
+                except Exception:
+                    logger.debug("MeshCore discovery transport cleanup failed", exc_info=True)
 
     async def _disconnect(self) -> None:
+        self._retire_public_session()
+        self._public_target = None
         self._connected = False
+        task, self._connected_task = self._connected_task, None
+        if task is not None and task is not asyncio.current_task():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
         self._serial_identity = None
+        self._last_rf_signal = None
         self._recent_raw_adverts.clear()
         if self._meshcore:
             for sub in self._subscriptions:
@@ -390,63 +532,55 @@ class MeshcoreUsbCaptureSource(CaptureSource):
             attempt = 0
 
             while self._running:
-                logger.info(
-                    "MeshCore USB reconnecting in %ds...", delay
-                )
+                logger.debug("MeshCore USB retry in %ds", delay)
                 await asyncio.sleep(delay)
                 if not self._running:
                     return
 
-                attempt += 1
+                delay = min(delay * 2, _RECONNECT_MAX_DELAY_SECONDS)
+                if self._resolved_port is None:
+                    # No companion yet. Never pulse an unidentified candidate.
+                    self._resolved_port = await self._resolve_port() or self._resolved_port
+                    if self._connected:
+                        return
+                    continue
+
                 # A replugged companion can come back under another name
                 # (ttyACM0 -> ttyACM1), and another device can take the old
-                # one. Probing opens every other USB serial port, so give a
-                # port that still exists one try first.
-                port = None
-                if (
-                    self._port_missing()
-                    or self._port_reserved()
-                    or (attempt >= 2 and self._companion_key)
+                # one. Try the old port once before searching the others.
+                if self._companion_key and (
+                    attempt or not self.port_available(self._resolved_port)
                 ):
-                    port = await self._search_port()
-                if port:
-                    if port != self._resolved_port:
-                        logger.info(
-                            "MeshCore USB companion moved from %s to %s",
-                            self._resolved_port, port,
-                        )
-                    self._resolved_port = port
-                    self._wrong_companion = False
-                elif (
+                    await self._resolve_port()
+                    if self._connected:
+                        logger.info("MeshCore USB reconnected successfully")
+                        return
+
+                if self.connection_type == "serial" and not self.port_available(self._resolved_port):
+                    attempt = 0
+                    continue
+                attempt += 1
+                # The port may now belong to a different companion. During
+                # Set Radio recovery only a handshake can identify it safely.
+                if (
                     attempt >= 2
+                    and self._resolved_port
                     and self.connection_type == "serial"
-                    # Set Radio recovery must identify the companion first.
                     and self._radio_recovery_key is None
                     and not self._wrong_companion
-                    and not self._port_reserved()
                 ):
-                    from src.capture.meshcore_dtr import pulse_dtr_reset
-
                     await asyncio.to_thread(
-                        pulse_dtr_reset,
+                        self._reset_if_available,
                         self._resolved_port,
                         self._baud_rate,
                     )
                     await asyncio.sleep(self._companion_boot_time)
 
-                # Check again: port names can change during the search or reset.
-                if self._port_reserved():
-                    logger.warning(
-                        "MeshCore USB port %s now belongs to another service; "
-                        "not opening it", self._resolved_port,
-                    )
-                else:
-                    await self._connect(self._resolved_port)
+                await self._connect(self._resolved_port)
                 if self._connected:
                     logger.info("MeshCore USB reconnected successfully")
                     return
 
-                delay = min(delay * 2, _RECONNECT_MAX_DELAY_SECONDS)
         finally:
             self._reconnect_in_progress = False
 
@@ -457,7 +591,8 @@ class MeshcoreUsbCaptureSource(CaptureSource):
         timeouts must not leave the source marked connected for minutes.
         Credit: javastraat/meshpoint b04e91c / c1bc3b8
         """
-        if self._reconnect_in_progress:
+        self._retire_public_session()
+        if self._reconnect_in_progress or (self._reconnect_task and not self._reconnect_task.done()):
             logger.debug(
                 "MeshCore USB: %s -- reconnect already in progress, skipping",
                 reason,
@@ -534,10 +669,10 @@ class MeshcoreUsbCaptureSource(CaptureSource):
         now = asyncio.get_event_loop().time()
         return (now - self._last_event_at) < _RECENT_EVENT_HEALTHY_WINDOW_SECONDS
 
-    async def _cache_device_info_on_connect(self) -> None:
+    async def _cache_device_info_on_connect(self) -> bool:
         """Query DEVICE_INFO once before auto-fetch starts (clean window)."""
         if not self._meshcore:
-            return
+            return False
         try:
             from meshcore import EventType
             from src.transmit.meshcore_device_info import MeshcoreDeviceInfoQuery
@@ -547,7 +682,7 @@ class MeshcoreUsbCaptureSource(CaptureSource):
                 timeout=_MESHCORE_COMMAND_TIMEOUT_SECONDS,
             )
             if result is None or result.type == EventType.ERROR:
-                return
+                return False
             payload = getattr(result, "payload", None)
             if isinstance(payload, dict):
                 self._last_device_info = MeshcoreDeviceInfoQuery.normalize(payload)
@@ -556,8 +691,10 @@ class MeshcoreUsbCaptureSource(CaptureSource):
                     self._last_device_info.get("version"),
                     self._last_device_info.get("model"),
                 )
+                return result.type == EventType.DEVICE_INFO
         except Exception:
             logger.debug("MeshCore DEVICE_INFO cache on connect failed", exc_info=True)
+        return False
 
     def _remember_device_info_event(self, result) -> None:
         try:
@@ -699,6 +836,29 @@ class MeshcoreUsbCaptureSource(CaptureSource):
         """Register a coroutine called after every successful connection."""
         self._on_connected_callback = callback
 
+    def set_public_log_callback(self, callback) -> None:
+        """Observe original serial records synchronously, independent of feedback."""
+        if callback is self._public_log_callback:
+            return
+        self._retire_public_session()
+        self._public_log_callback = callback
+        self._attach_public_session()
+
+    def _retire_public_session(self) -> None:
+        if self._public_session is not None:
+            self._public_session.detach()
+
+    def _attach_public_session(self) -> None:
+        if not (self._public_log_callback and self.connected and self.connection_type == "serial"):
+            return
+        try:
+            self._public_session = _PublicLogSession(self)
+            self._public_session.attach()
+        except Exception:
+            # Unsupported SDKs and partial startup frames remain local. Don't
+            # probe, reset or reconnect a working radio to enable uploads.
+            self._retire_public_session()
+
     def set_rx_log_callback(self, callback) -> None:
         """Observe RF logs without replacing normal packet capture."""
         self._rx_log_callback = callback
@@ -726,21 +886,56 @@ class MeshcoreUsbCaptureSource(CaptureSource):
                 except Exception:
                     logger.debug("Failed to restart auto fetching", exc_info=True)
 
-    async def _resolve_port(self, others: Optional[set[str]] = None) -> Optional[str]:
+    async def _resolve_port(self) -> Optional[str]:
         if self.connection_type == "tcp":
             return f"tcp://{self._tcp_host}:{self._tcp_port}"
         if self._configured_port:
             return self._configured_port
         if not self._auto_detect:
             return None
-        from src.capture.meshcore_usb_detect import detect_meshcore_port
-        return await detect_meshcore_port(
-            exclude_ports=self._exclude_ports,
-            baud=self._baud_rate,
-            compatibility=self._serial_compatibility,
-            expected_key=self._companion_key,
-            others=others,
-        )
+        async with self.discovery_lock:
+            return await self._discover_once()
+
+    async def _discover_once(self) -> Optional[str]:
+        from src.capture.meshcore_usb_detect import detect_meshcore_port, find_serial_candidates
+
+        # Retain the verified session instead of closing the probe and then
+        # trusting whichever radio inherits its port.
+        try:
+            candidates = find_serial_candidates(self._exclude_ports)
+            self._probe_counts = {
+                p: v for p, v in self._probe_counts.items() if p in candidates
+            }
+            pending = []
+            for port in candidates:
+                try:
+                    inode = os.stat(port).st_ino
+                except OSError:
+                    inode = None
+                previous, count = self._probe_counts.get(port, (inode, 0))
+                if previous != inode:
+                    count = 0
+                if count < _DISCOVERY_ATTEMPTS:
+                    self._probe_counts[port] = (inode, count)
+                    pending.append(port)
+            # Do not pick an arbitrary new radio after unattended startup.
+            if self.late_attach and not self._companion_key and len(pending) > 1:
+                return None
+            return await detect_meshcore_port(
+                self._exclude_ports, self._baud_rate, candidates=pending,
+                probe=self._try_candidate,
+            )
+        except Exception:
+            logger.warning("MeshCore discovery failed, will retry", exc_info=True)
+            return None
+
+    async def _try_candidate(self, port: str) -> bool:
+        if not self._running:
+            return False
+        inode, count = self._probe_counts[port]
+        self._probe_counts[port] = (inode, count + 1)
+        await self._connect(port, discovering=True)
+        return self._connected
 
 
 def _extract_signal(payload: dict) -> SignalMetrics:
