@@ -20,6 +20,7 @@ from src.models.meshtastic_hardware import HW_MODEL_PORTDUINO
 from src.models.packet import Protocol
 from src.transmit.duty_cycle import DutyCycleTracker
 from src.transmit.meshtastic_header import transmitter_marker
+from src.transmit.native_airtime import duty_airtime_ms
 from src.transmit.nodeinfo_exchange import NodeInfoExchanges
 from src.transmit.private_app import PrivateAppSubmission, private_app_slot
 from src.transmit.reply_hop_policy import MeshtasticReplyHopPolicy
@@ -276,8 +277,7 @@ class TxService:
                     and private_app_slot(self._crypto, channel) == slot)
 
         submission = PrivateAppSubmission(still_allowed, self._duty)
-        # No estimate fallback. The HAL supplies the exact encoded frame's
-        # airtime under the transmit lock before submitting the packet.
+        # The final duty check uses the encoded frame under the TX lock.
         code = await self._send_native(self._build_hal_packet(frame), 0, submission=submission)
         if not submission.airtime_ms:
             return reject(self._native_send_error(code) if code in (-2, -3, -4) else submission.error)
@@ -954,6 +954,8 @@ class TxService:
 
     @staticmethod
     def _native_send_error(code: int) -> str:
+        if code == -6:
+            return "Invalid or unavailable HAL airtime"
         if code == -3:
             return "Receive provenance is stale or receive-only"
         if code == -4:
@@ -965,6 +967,10 @@ class TxService:
     async def _send_native(
         self, packet, airtime_ms: int, *, trigger=None, submission: PrivateAppSubmission | None = None
     ) -> int:
+        # Plugins obtain airtime at submission. Other sends need a valid
+        # preflight charge even if a second HAL query would succeed.
+        if submission is None and airtime_ms <= 0:
+            return -6
         trigger = trigger if trigger is not None else trigger_packet.get()
         async def transmit():
             async with self._native_tx_lock:
@@ -988,7 +994,11 @@ class TxService:
                         if trigger is not None and not permits_packet_tx(trigger, self._radio_config):
                             return -3
                         if submission is not None:
-                            return self._wrapper.send(packet, before_submit=submission)
+                            # Keep raw HAL timing for the initial FREE guard and timeout.
+                            return self._wrapper.send(
+                                packet,
+                                before_submit=lambda ms: submission(duty_airtime_ms(packet, ms)),
+                            )
                         return self._wrapper.send(packet)
                     code = await asyncio.to_thread(send_if_current)
                 except Exception:
@@ -1211,22 +1221,13 @@ class TxService:
         return tx_pkt
 
     async def _get_airtime(self, tx_pkt) -> int:
-        """Compute airtime via the HAL (or estimate if unavailable)."""
+        """Use the encoded frame for both preflight and rolling duty accounting."""
         try:
-            return await asyncio.to_thread(
-                self._wrapper.get_time_on_air, tx_pkt
-            )
+            hal_ms = await asyncio.to_thread(self._wrapper.get_time_on_air, tx_pkt)
         except Exception:
-            return self._estimate_airtime(tx_pkt.size, tx_pkt.datarate)
-
-    @staticmethod
-    def _estimate_airtime(payload_size: int, sf: int) -> int:
-        """Rough airtime estimate (ms) when HAL function unavailable."""
-        symbol_time_ms = (2 ** sf) / 250.0
-        n_symbols = 8 + max(
-            ((8 * payload_size - 4 * sf + 28 + 16) // (4 * sf)) * 5 + 8, 0
-        )
-        return int((16 + n_symbols) * symbol_time_ms)
+            logger.exception("Cannot determine native TX airtime")
+            return 0
+        return duty_airtime_ms(tx_pkt, hal_ms)
 
     def _next_packet_id(self) -> int:
         self._packet_counter = (self._packet_counter + 1) & 0xFFFFFFFF

@@ -188,6 +188,25 @@ async def test_cancelled_while_queued_never_opens_hal(tx):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("remaining,states,status", [
+    (1911, [2], "rejected"),
+    (1912, [2, 4, 2], "completed"),
+    (1912, [2, 4, 0], "uncertain"),
+])
+async def test_longfast_final_charge_matches_encoded_frame(tx, remaining, states, status):
+    tx._duty.record_tx(36_000 - remaining)
+    tx._wrapper._lib.lgw_time_on_air.return_value = 2279
+    tx._wrapper.get_tx_status.side_effect = states
+    result = await send(tx, bytes(200))
+    assert result.status == status
+    assert tx._wrapper._lib.lgw_time_on_air.call_args.args[0]._obj.size == 222
+    expected = 0 if status == "rejected" else 1912
+    assert result.airtime_ms == expected
+    assert tx.private_app_budget_ms() == remaining - expected
+    assert tx._wrapper._lib.lgw_send.call_count == int(expected > 0)
+
+
+@pytest.mark.asyncio
 async def test_failed_completion_debits_airtime_once(tx):
     tx._wrapper.get_tx_status.side_effect = [2, 4, 0]
     result = await send(tx)
