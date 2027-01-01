@@ -211,11 +211,12 @@ def _flash_port_available(port: str) -> bool:
 
 
 async def _pause_pending_discovery(source, cleanup: ExitStack) -> None:
-    # A waiting source has no port to match yet. Keep it from probing a
-    # bootloader, but let the matched source stop/start under its own lock.
+    # A waiting or reconnecting source can search every port. Keep it from
+    # probing a bootloader, but let the matched source stop/start under its
+    # own lock.
     for other in _meshcore_sources:
         if (other is not source and other.is_running and other.connection_type == "serial"
-                and other._auto_detect and not other._configured_port and not other._resolved_port):
+                and other._auto_detect and not other._configured_port):
             await other.discovery_lock.acquire()
             cleanup.callback(other.discovery_lock.release)
 

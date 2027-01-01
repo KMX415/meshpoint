@@ -197,6 +197,10 @@ class MeshcoreUsbCaptureSource(CaptureSource):
         self._probe_counts: dict[str, tuple[int | None, int]] = {}
         self._meshcore = None
         self._serial_identity: str | None = None
+        # The first companion identified since start(). Kept across failed
+        # connections and retries, so another radio cannot take its place.
+        self._companion_key: str | None = None
+        self._wrong_companion = False
         # Only Set Radio binds recovery to a specific companion. Keep this
         # across failed retries until the original is fully attached again.
         self._radio_recovery_key: str | None = None
@@ -254,6 +258,8 @@ class MeshcoreUsbCaptureSource(CaptureSource):
         # for the USB bus or for a companion that boots after the service.
         self._running = True
         self._resolved_port = None
+        self._companion_key = None
+        self._wrong_companion = False
         self.late_attach = False
         self._probe_counts.clear()
         try:
@@ -404,9 +410,25 @@ class MeshcoreUsbCaptureSource(CaptureSource):
                 logger.warning("Set Radio recovery waiting for the original MeshCore companion")
                 return
 
+            if self._companion_key and identity != self._companion_key:
+                if port == self._resolved_port:
+                    self._wrong_companion = True
+                await self._disconnect()
+                logger.warning(
+                    "MeshCore device on %s is not the companion used before; "
+                    "not using it. Restart Meshpoint if you replaced the "
+                    "radio on purpose.", port,
+                )
+                return
+
             if discovering and not identity:
                 await self._disconnect()
                 return
+            if identity:
+                # Remember it now: a later step can still fail.
+                self._companion_key = identity
+                self._resolved_port = port
+                self._wrong_companion = False
             verified = await self._cache_device_info_on_connect()
             if ((discovering and (not verified or not self._running))
                     or (self.connection_type == "serial" and not self.port_available(port))):
@@ -523,6 +545,17 @@ class MeshcoreUsbCaptureSource(CaptureSource):
                         return
                     continue
 
+                # A replugged companion can come back under another name
+                # (ttyACM0 -> ttyACM1), and another device can take the old
+                # one. Try the old port once before searching the others.
+                if self._companion_key and (
+                    attempt or not self.port_available(self._resolved_port)
+                ):
+                    await self._resolve_port()
+                    if self._connected:
+                        logger.info("MeshCore USB reconnected successfully")
+                        return
+
                 if self.connection_type == "serial" and not self.port_available(self._resolved_port):
                     attempt = 0
                     continue
@@ -534,6 +567,7 @@ class MeshcoreUsbCaptureSource(CaptureSource):
                     and self._resolved_port
                     and self.connection_type == "serial"
                     and self._radio_recovery_key is None
+                    and not self._wrong_companion
                 ):
                     await asyncio.to_thread(
                         self._reset_if_available,
@@ -885,7 +919,7 @@ class MeshcoreUsbCaptureSource(CaptureSource):
                     self._probe_counts[port] = (inode, count)
                     pending.append(port)
             # Do not pick an arbitrary new radio after unattended startup.
-            if self.late_attach and len(pending) > 1:
+            if self.late_attach and not self._companion_key and len(pending) > 1:
                 return None
             return await detect_meshcore_port(
                 self._exclude_ports, self._baud_rate, candidates=pending,

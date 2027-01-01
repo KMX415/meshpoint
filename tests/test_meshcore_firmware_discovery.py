@@ -48,7 +48,9 @@ def lab(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("method", ["esptool", "nrf_dfu"])
-async def test_discovery_waits_for_flash_then_resumes(lab, method):
+@pytest.mark.parametrize("last_port", [None, "/dev/ttyACM1"])
+async def test_discovery_waits_for_flash_then_resumes(lab, method, last_port):
+    lab.source._resolved_port = last_port
     lab.package.update(flash_method=method, dfu_zip="fake.zip")
 
     async def stream(*args, **kwargs):
