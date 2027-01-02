@@ -80,7 +80,7 @@ Everything is managed from a browser dashboard: full chat with channels and DMs,
 
 **Companion firmware from the dashboard.** Flash official Meshtastic or MeshCore USB companion firmware from Configuration → Firmware (GitHub releases via esptool), including installed-version readout before you flash. External flash still works from [meshcore.io/flasher](https://meshcore.io/flasher) or the Meshtastic web flasher when you prefer that path.
 
-**Auto-detect hardware.** RAK Hotspot V2, SenseCap M1, and Syncrobit Chameleon (SX1302) supported; carrier board may show as generic SX1302/Pi during setup. **Bobcat Miner 300** (Rockchip RK3566 + SX1302 on Armbian) is community-validated with manual SPI/GPIO setup. **WisMesh Node** (RAK6421 Pi HAT + WisBlock SX1262, experimental) stays on its own branch `feat/wismesh-hat` (Settings → Updates → Experimental); docs are on `main`, gateway installs stay on Stable. MeshCore USB companions auto-detected on `/dev/ttyUSB*` and `/dev/ttyACM*`.
+**Auto-detect hardware.** RAK Hotspot V2, SenseCap M1, and Syncrobit Chameleon (SX1302) supported; carrier board may show as generic SX1302/Pi during setup. Bobcat Miner 300 [G285](docs/BOBCAT-G285.md) and [G295](docs/BOBCAT-300.md) require model-specific SPI/GPIO setup on Armbian. **WisMesh Node** (RAK6421 Pi HAT + WisBlock SX1262, experimental) stays on its own branch `feat/wismesh-hat` (Settings → Updates → Experimental); docs are on `main`, gateway installs stay on Stable. MeshCore USB companions auto-detected on `/dev/ttyUSB*` and `/dev/ttyACM*`.
 
 ---
 
@@ -199,19 +199,18 @@ sudo meshpoint setup
 
 ### Option F: Bobcat Miner 300 (~$15-40 used, community path)
 
-Retired **Bobcat Miner 300** units (models **G290** / **G295** reported) bundle a
-**Rockchip RK3566** host, **64 GB eMMC**, and an onboard **SX1302** concentrator.
-They are not Raspberry Pis: you flash **[Bobcat-Armbian](https://github.com/sicXnull/Bobcat-Armbian)**,
-pin the vendor kernel (do not run a generic `apt upgrade`), enable the `spi5-m1`
-overlay, then install Meshpoint with concentrator SPI on `/dev/spidev5.0` and a
-small systemd drop-in for GPIO reset and SPI symlinks.
+Community members have reported Meshtastic RX and TX on two Rockchip
+RK3566 models with an onboard SX1302. Choose the board before flashing.
+Both need manual SPI and GPIO setup and a compatible Armbian kernel.
 
-Community-validated (July 2026): Meshtastic TX/RX on G295; upgrade from v0.7.3.x
-to v0.7.4+ reported smooth when `install.sh` skips `apt-get upgrade`. MeshCore
-USB companion may need a **powered hub** (onboard micro-USB is for flashing;
-OTG not confirmed on G295).
+- **[G285](docs/BOBCAT-G285.md)** boots from microSD and uses SPI1. Check
+  whether the kernel already powers the radio before choosing a reset hook.
+- **[G295](docs/BOBCAT-300.md)** uses the `spi5-m1` overlay and SPI5.
+  A powered USB hub may be needed for a MeshCore companion. Community
+  upgrades from v0.7.3.x to v0.7.4 skipped the full OS upgrade.
 
-> **Step-by-step:** [G295 guide](docs/BOBCAT-300.md), [image-specific G285 guide](docs/BOBCAT-G285.md) and [Hardware Matrix](docs/HARDWARE-MATRIX.md). G285 uses a different SPI/GPIO path; its guide records pending shutdown/reset and external TX confirmation.
+G290 remains unverified. See the [Hardware Matrix](docs/HARDWARE-MATRIX.md#bobcat-miner-300-notes)
+for details and limits.
 
 ### Option G: PiMesh-1W (experimental)
 
@@ -423,8 +422,7 @@ Start with the doc that matches what you are trying to do.
 **Setup and configuration**
 - **[Onboarding Guide](docs/ONBOARDING.md):** step-by-step from empty Pi to running Meshpoint
 - **[Hardware Matrix](docs/HARDWARE-MATRIX.md):** RAK V2 vs SenseCap M1 vs Chameleon vs Bobcat vs DIY, WisMesh Node (experimental), Meshtastic USB nodes, MeshCore companion radios, antennas, what's not supported
-- **[Bobcat Miner 300](docs/BOBCAT-300.md):** G295 Rockchip RK3566 + Armbian repurposing (manual SPI/GPIO)
-- **[Bobcat Miner 300 G285](docs/BOBCAT-G285.md):** image-specific microSD/SPI1 guide, with pending hardware clarifications
+- Bobcat Miner 300 installation guides for [G285 (microSD and SPI1)](docs/BOBCAT-G285.md) and [G295 (SPI5)](docs/BOBCAT-300.md)
 - **[Heltec HT-M2808](docs/HELTEC-M2808.md):** Community-contributed Debian Bookworm installation guide (manual SPI/GPIO)
 - **[WisMesh Node (experimental)](docs/plans/WISMESH-BRANCH.md):** RAK6421 HAT, meshtasticd, long-lived `feat/wismesh-hat` branch
 - **[Gateway ↔ Node migration](docs/MIGRATE-GATEWAY-TO-NODE.md):** switch between concentrator Gateway and WisMesh Node platforms

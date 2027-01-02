@@ -5,24 +5,16 @@ Meshpoint. These units use a **Rockchip RK3566** host (not a Raspberry Pi),
 onboard **eMMC**, and an **SX1302-class** concentrator. Meshpoint runs after
 you flash community **Armbian** and apply the SPI/GPIO configuration below.
 
-**Status (October 2026):** Community-validated on model **G295** (2 GB RAM, 64 GB
-eMMC). Meshtastic TX/RX confirmed; MeshCore companion via a **powered USB hub**
-reported working. Model **G290** (also SX1302, 2 GB / 64 GB) is expected to
-follow the same path, but remains unvalidated. **G285** is now
-[community-reported working](https://github.com/KMX415/meshpoint/issues/137)
-with a different SPI bus and power sequence. Additional image-specific
-startup/RX and local TX-log observations are reported in #165; shutdown/reset
-and separate-node TX confirmation remain pending. This is **not** plug-and-play
-like a RAK Hotspot V2: expect manual `local.yaml`, systemd overrides, and
-kernel pin holds.
+**These instructions cover the G295** (2 GB RAM, 64 GB eMMC).
+Community members confirmed Meshtastic TX/RX and reported a MeshCore
+companion working through a powered USB hub. G290 remains unvalidated.
+
+**G285 owners should follow the [G285 guide](BOBCAT-G285.md) from the start.**
+Boot media, SPI and power handling differ. Do not use GPIO 147 or SPI5
+symlinks on a G285.
 
 Compare with other miners in [Hardware Matrix](HARDWARE-MATRIX.md). For Pi 4 +
 microSD installs see [Onboarding](ONBOARDING.md).
-
-**Choose your model before following the steps.** The numbered steps below
-describe G295. For G285, follow the [image-specific G285 guide](BOBCAT-G285.md)
-instead; it also explains the earlier community procedure.
-Do not combine GPIO 147 or the SPI5 symlinks from G295 with the G285 recipe.
 
 ---
 
@@ -214,16 +206,10 @@ Send a test message to another Meshtastic node on your bench.
 
 ## G285-specific procedure (community report)
 
-G285 guidance is consolidated in the [dedicated G285 guide](BOBCAT-G285.md),
-including the original [#137 report](https://github.com/KMX415/meshpoint/issues/137)
-and the image-specific additions from [#165](https://github.com/KMX415/meshpoint/pull/165).
-This heading remains for existing links.
-
-The G285 uses SPI1 and reported sysfs GPIOs 125/122 (power) and 149 (reset),
-not the G295 SPI5/GPIO 147 procedure. The older #137 overlay recipe and the
-new image's DTB workaround are not interchangeable. Follow the guide's image
-scope; do not change an existing working installation merely to match it.
-Shutdown/reset behavior and separate-node TX confirmation remain pending.
+Use the [G285 guide](BOBCAT-G285.md) to identify the active device tree,
+check SPI1 and choose the reset-only or userspace power sequence. Keep
+working installations as they are. See [hardware results and limits](BOBCAT-G285.md#hardware-results-and-limits)
+for the reports from #137 and #165.
 
 ## Upgrades
 
@@ -261,10 +247,10 @@ is stable. See [Hardware Matrix > MeshCore USB](HARDWARE-MATRIX.md#meshcore-usb-
 
 | Area | Status |
 |------|--------|
-| Meshtastic concentrator TX/RX | G295 validated (bench / limited RF environment); G285 reported local TX/RX observations, external TX confirmation pending |
+| Meshtastic concentrator TX/RX | G295 validated in a limited bench RF environment |
 | Long-range / multi-hop soak | More field testing welcome |
 | MeshCore on-board USB OTG | Use powered hub; native OTG not confirmed |
-| G285 hardware | See [G285 guide](BOBCAT-G285.md) for image-specific reports and pending shutdown/reset and external TX confirmation |
+| G285 hardware | [G285 community results](BOBCAT-G285.md#hardware-results-and-limits) include cold boot, RX and peer-confirmed TX on specific builds |
 | `install.sh` without edits | Not supported (kernel upgrade risk) |
 | Bluetooth / Meshtastic phone app | Not used; use the Meshpoint web dashboard |
 

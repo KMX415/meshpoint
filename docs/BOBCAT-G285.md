@@ -1,456 +1,350 @@
-# Bobcat Miner 300 G285: Armbian and Meshpoint Install
+# Bobcat Miner 300 G285 installation and verification
 
-Image-specific community guide for a **Bobcat Miner 300 G285**. The
-[G295 guide](BOBCAT-300.md) describes a different board setup; do not combine
-its SPI5 overlay or GPIO 147 instructions with this procedure.
+Use this guide for the **G285** with an RK3566 host and onboard SX1302.
+It needs manual setup. The [G295 guide](BOBCAT-300.md) uses SPI5 and GPIO 147.
+**Never apply the G295 overlay, SPI aliases or power hook to a G285.**
 
-**Reported setup (October 2026):** one EU868 unit, serial prefix `285EU`,
-`BobcatArmbian285.img.xz` release 1.0, kernel `6.18.4-current-rockchip64`,
-and Meshpoint 0.7.9. The contributor reports automatic startup after reboot,
-chip version `0x10`, a successful NodeInfo transmit log, and decrypted RX/relay
-logs. Reception of that transmission on another node is **not yet confirmed**.
-These observations do not establish validation on the current RC or every G285.
+On a working installation, keep your existing setup. On a new one, choose
+the SPI configuration and the power hook **separately**. Two images named
+`BobcatArmbian285.img.xz` shipped under the same release label. On one, the
+kernel powers the radio. On the other, the service switches the power.
 
-This guide incorporates [Giulio Berti's contribution in #165](https://github.com/KMX415/meshpoint/pull/165).
-Earlier G285 SPI/GPIO guidance came from
-[the community report in #137](https://github.com/KMX415/meshpoint/issues/137)
-and is already included in RC commit `c7bf59f4`. The differences are tracked
-below rather than presenting two interchangeable recipes.
+| Check on the running G285 | Service hook |
+| --- | --- |
+| SPI1 is working and the kernel holds both power rails on | [A. Pulse GPIO 149 only](#a-kernel-owns-both-power-lines) |
+| SPI1 is working and GPIO 125 and 122 are confirmed userspace power switches | [B. Cycle power and reset](#b-userspace-controls-both-power-lines) |
+| SPI pins conflict, a GPIO has an unexpected owner or the wiring is unknown | Stop and identify the active device tree before installing either hook. |
 
-## Pending contributor clarification
+- [Identify the image and inspect the running board](#1-identify-the-image-and-board)
+- [Check SPI1](#2-check-spi1)
+- [Configure Meshpoint](#3-configure-meshpoint)
+- [Choose one service hook](#4-choose-one-service-hook)
+- [Verify the installation](#5-verify-the-installation)
+- [Hardware results and limits](#hardware-results-and-limits)
 
-- **Shutdown/reset:** #137 asserts GPIO 149 high before switching GPIO 125/122
-  off. #165 switches the power lines off without that reset assertion. The
-  script below preserves #165's reported sequence, **not a confirmed replacement**
-  for an existing working installation. Clean shutdown/power-on and repeated
-  service restart confirmation remain pending. Do not combine the two sequences.
-- **TX confirmation:** a successful local transmit log is reported; confirmation
-  from a separate receiving node remains pending. No end-to-end TX pass is claimed.
+## 1. Identify the image and board
 
-These points are tracked in [the clarification request](https://github.com/KMX415/meshpoint/pull/165#issuecomment-6449035276).
-The reconciliation remains a draft pending that reply; it is not merge-ready.
-
-## Image scope and earlier guidance
-
-All boot-script, DTB, GPIO and kernel instructions below apply to the named
-image and reported `285EU` unit. Other images, regional variants and board
-revisions need verification; do not infer compatibility from the G285 name alone.
-The older #137 recipe added an `spi1` overlay and used `/dev/spidev1.0` directly.
-For this image, #165 instead reports hardware SPI1 already described in the DTB,
-with a conflicting `spi-gpio` node to disable. Do not add the older overlay on top
-of this procedure. Existing working #137 installations need not change recipes.
-
-The reported image boots from **microSD**. Leave the original eMMC untouched;
-do not use an eMMC flasher. Device names in the examples describe this image;
-verify them locally before any disk operation.
-
----
-
-## What is different from the G295 guide
-
-| | G295 (upstream guide) | G285 (this guide) |
-|---|---|---|
-| Boot | Community Armbian, often written toward eMMC | microSD only. Do not run `Bobcat29X_EMMC_Flasher` |
-| Device tree | `overlays=spi5-m1` in `armbianEnv.txt` | Do **not** add that overlay. `/boot/boot.cmd` ignores `fdtfile` and always loads `rk3566-bobcat.dtb` |
-| SPI | `/dev/spidev5.0` | Hardware SPI `/dev/spidev1.0` (`fe620000.spi`, mux `spi1m1`) |
-| Power / PA | GPIO **147** | GPIO **125** and **122**. GPIO 147 is not the enable on this board |
-| Reset | GPIO **149** | GPIO **149**, same pin, different pulse (high, then low, then input) |
-| Extra node in the DTB | Not the problem described here | `spi-gpio` claims the same pins as SPI1 and must be `disabled` |
-
-Do not boot `rk3566-bobcat-29x.dtb`. Its model is `Bobcat 29x`. The file that
-this board actually loads says `Bobcat 285`.
-
----
-
-## What you need
-
-| Item | Notes |
-|------|--------|
-| Bobcat Miner 300 | Serial starts with `285EU` (G285, EU868 radio). Other region prefixes and board revisions are unverified; do not assume identical SPI/GPIO wiring |
-| microSD | 16 GB or larger. 8 GB is too small for this image |
-| LoRa antenna | Connect it before enabling transmit |
-| Ethernet | Dashboard and the first SSH session. Wi-Fi is optional |
-| PC | To write the SD card. The miner itself is not a native Meshtastic node and has no phone-app BLE setup |
-
----
-
-## Step 1: Flash Armbian to the microSD
-
-Use the G285 image from
-**[sicXnull/Bobcat-Armbian release 1.0](https://github.com/sicXnull/Bobcat-Armbian/releases/tag/1.0)**:
-
-- file: `BobcatArmbian285.img.xz`
-- sha256: `a75f1ca460f982ad435aa7fd8d94cb24192a64bdf855fc5610a0eb9f82195270`
-
-The checksum matches the release asset metadata. Check the downloaded file before writing. Do **not** flash `Bobcat29X_EMMC_Flasher`
-or any image whose name says it writes the eMMC.
-
-Write the decompressed image to the SD card (the example device is `sdX`;
-replace it with the card, not your system disk):
+For a fresh install, use Ethernet and a 16 GB or larger microSD card.
+Connect the correct antenna before powering the unit. Download the **G285 SD**
+image from [sicXnull/Bobcat-Armbian 1.0](https://github.com/sicXnull/Bobcat-Armbian/releases/tag/1.0).
+Check the compressed file against the publisher's digest before writing it
+with an SD imaging tool. Follow the [G280/G285 SD boot instructions](https://github.com/sicXnull/Bobcat-Armbian).
+Leave the original eMMC untouched. Do not run the 29X eMMC flasher.
 
 ```bash
-xz -dc BobcatArmbian285.img.xz | sudo dd of=/dev/sdX bs=4M conv=fsync status=progress
+sha256sum BobcatArmbian285.img.xz
 ```
 
-Power the miner off, insert the card, and power it on. Root is on the SD
-(`/dev/mmcblk0p3`). The eMMC (`mmcblk1`) stays unmounted. If the Helium web UI
-appears, the board did not boot the card.
+| Report | SHA-256 of the compressed image |
+| --- | --- |
+| December 2026 asset, [@jrbecart's checksums](https://github.com/KMX415/meshpoint/issues/137#issuecomment-7932760201) | `7ea2802c02a0b8c79228dcbcc9a72810847d6daf656ab4a6c1a035aa9e941202` |
+| October 2026 image, [@giukio's #165](https://github.com/KMX415/meshpoint/pull/165) (historical reference) | `a75f1ca460f982ad435aa7fd8d94cb24192a64bdf855fc5610a0eb9f82195270` |
 
-First login is the Armbian default, `root` / `1234`. Change that password when
-asked.
+Both image-specific reports used kernel `6.18.4-current-rockchip64`. The boot file
+`/boot/dtb/rockchip/rk3566-bobcat.dtb` on @jrbecart's board had SHA-256
+`c8acf46975ae6e8e4b1de65101953e87f0aefee2347c0ca0c016653ee0b1c9fb`.
+A filename or kernel version alone cannot identify the running device tree.
 
----
-
-## Step 2: Hold the kernel
-
-A generic kernel bump on this image (seen from 6.18.4 to 6.18.10) stops the
-board from booting. Hold the three packages that the G295 guide names, then
-update userspace only:
-
-```bash
-sudo apt-mark hold linux-image-current-rockchip64 \
-  linux-dtb-current-rockchip64 \
-  linux-u-boot-bobcat-29x-current
-
-sudo apt update
-sudo apt upgrade
-```
-
-Do not run `apt full-upgrade`. The `29x` name on the U-Boot package is only
-the package name shipped in this image. Do not switch the board to the 29x
-device tree because of it.
-
-`uname -r` must still show `6.18.4-current-rockchip64` after the upgrade.
-
----
-
-## Step 3: Leave the concentrator on hardware SPI
-
-`/boot/armbianEnv.txt` may contain `fdtfile=rockchip/rk3566-bobcat-29x.dtb`.
-Ignore it. The boot script loads `dtb/rockchip/rk3566-bobcat.dtb`.
-
-That blob describes the concentrator twice, on the same pins (GPIO3 clock 19,
-MISO 18, MOSI 17, chip select 1): once as hardware `spi@fe620000`, and once as
-a bit-bang `spi-gpio`. If `spi-gpio` stays enabled, the kernel creates
-`/dev/spidev4.0` as well as `/dev/spidev1.0`, the two controllers fight, and
-the chip version reads `0x00`.
-
-There is also a `lora-3v3-regulator` node on GPIO 121. The factory power pins
-are 125 and 122, driven later from userspace. Leave that regulator disabled.
-
-Install the device-tree tools, back the blob up, and disable both nodes:
+On first login, secure the Armbian account and confirm the board booted from
+the card. On an existing install, save a copy of the card, configuration,
+data, boot files and service overrides before making changes. Inspect the
+effective unit with `sudo systemctl cat meshpoint` and stop Meshpoint before
+changing the radio or boot configuration.
 
 ```bash
-sudo apt install -y device-tree-compiler
-
-sudo cp -a /boot/dtb/rockchip/rk3566-bobcat.dtb \
-  /boot/dtb/rockchip/rk3566-bobcat.dtb.bak
-
-sudo fdtput -t s /boot/dtb/rockchip/rk3566-bobcat.dtb /spi-gpio status disabled
-sudo fdtput -t s /boot/dtb/rockchip/rk3566-bobcat.dtb /lora-3v3-regulator status disabled
-sync
-sudo reboot
-```
-
-Do not add `overlays=spi5-m1`.
-
-After reboot:
-
-```bash
-cat /proc/device-tree/model
-cat /proc/device-tree/spi-gpio/status
+findmnt -no SOURCE /
+tr -d '\0' < /proc/device-tree/model
+echo
+uname -r
+sha256sum /boot/dtb/rockchip/rk3566-bobcat.dtb
+grep -E 'fdtfile|\.dtb' /boot/boot.cmd /boot/armbianEnv.txt
 ls -l /dev/spidev*
+sudo cat /sys/kernel/debug/gpio
 ```
 
-Expect `Bobcat 285`, status `disabled`, and only `/dev/spidev1.0`.
-
-If the miner does not come back, power it off, mount the SD boot partition on
-a PC, and restore `rk3566-bobcat.dtb.bak` over `rk3566-bobcat.dtb`.
-
----
-
-## Step 4: Clone Meshpoint and run the installer
-
-Same as the G295 guide. Comment out the upgrade inside the installer so a
-later re-run cannot move the kernel:
+Use the [image maintainer's package holds](https://github.com/sicXnull/Bobcat-Armbian)
+before upgrading packages. A kernel change from 6.18.4 to 6.18.10 prevented
+boot on the reported 285EU. Verify the package names on your system first.
 
 ```bash
-sudo apt install -y git
-sudo git clone https://github.com/KMX415/meshpoint.git /opt/meshpoint
-sudo nano /opt/meshpoint/scripts/install.sh
-# Comment out: apt-get upgrade -y -qq
+sudo apt-mark hold linux-image-current-rockchip64 linux-dtb-current-rockchip64 \
+  linux-u-boot-bobcat-29x-current
+apt-mark showhold
+sudo apt update
+sudo apt install -y git device-tree-compiler
 ```
 
-Run the installer and do **not** reboot when it finishes:
+Avoid a distribution upgrade. Review held packages and security updates
+against board support before changing the kernel, DTB or bootloader.
+
+## 2. Check SPI1
+
+Inspect the **running** tree. The following commands only read it. If GPIO
+debug information is unavailable, inspect the line consumers with `gpioinfo`
+and map chip offsets to the Linux sysfs numbers before selecting a hook.
 
 ```bash
-sudo bash /opt/meshpoint/scripts/install.sh
+sudo dtc -I fs -O dts /proc/device-tree | less
+readlink -f /sys/class/spidev/spidev1.0/device
 ```
 
-The installer warns about `raspi-config` and looks for a Raspberry Pi
-`config.txt`. Both are expected. It also enables `network-watchdog.service`.
-On current Meshpoint that watchdog does not reboot the machine
-(`REBOOT_THRESHOLD` is 0); it only restarts `wlan0` after failed pings.
+Look for `spi@fe620000` (SPI1), `spi-gpio`, regulator nodes, their GPIOs and
+their status. A missing `status` property can mean the node is enabled.
+Choose the matching case below. If the board or wiring differs, stop and
+identify it before editing the tree.
 
----
+| What you find | What to do |
+| --- | --- |
+| Hardware SPI1 already provides `/dev/spidev1.0` and no other controller claims its pins | Keep the current DTB and overlays. Continue to step 3. |
+| SPI1 is absent, pins are free and the image supports the `spi1` overlay | [@banshee1971's #137](https://github.com/KMX415/meshpoint/issues/137) used `spi1`. Add it to the existing `overlays=` list in `/boot/armbianEnv.txt`, preserving other entries. Reboot and verify the hardware device. |
+| The older 285EU tree enables both hardware SPI1 and a competing `spi-gpio` on the same pins | Follow the conditional repair below. Adding another overlay will not resolve a pin conflict. |
 
-## Step 5: Setup wizard
+### Older 285EU tree only
 
-Get a free Meshradar key (`mr1_...`) from <https://meshradar.io> before this
-step. Without it, `meshpoint` exits in `validate_activation`.
+[@giukio](https://github.com/KMX415/meshpoint/pull/165) found that the boot
+script loaded `rk3566-bobcat.dtb` regardless of `fdtfile`. The tree exposed
+both `spidev1.0` and `spidev4.0` and the chip read `0x00`. A second SPI
+device alone does not establish a conflict.
+
+**Skip these edits on the regulator-powered image.** Proceed only if the
+actual boot script, live tree and on-disk blob match the older layout,
+including the conflicting `/spi-gpio` and unused `/lora-3v3-regulator` on
+GPIO **121**. Confirm GPIOs **125 and 122** are the userspace-controlled
+power lines. Never disable a regulator that supplies the radio. If unsure,
+stop here. Keep a recovery copy of the boot partition off the card.
 
 ```bash
+(
+  set -eu
+  dtb=/boot/dtb/rockchip/rk3566-bobcat.dtb
+  test ! -e "$dtb.g285-backup"
+  test ! -e "$dtb.g285-new"
+  sudo cp -a "$dtb" "$dtb.g285-backup"
+  sudo cp -a "$dtb" "$dtb.g285-new"
+  for node in /spi-gpio /lora-3v3-regulator; do
+    sudo fdtget -p "$dtb.g285-new" "$node" >/dev/null
+    sudo fdtput -t s "$dtb.g285-new" "$node" status disabled
+    test "$(sudo fdtget -t s "$dtb.g285-new" "$node" status)" = disabled
+  done
+  sudo mv "$dtb.g285-new" "$dtb"
+  sync
+)
+```
+
+Only after successful verification, reboot and repeat the read-only checks.
+Expect `Bobcat 285`, no competing controller and working hardware SPI1.
+If boot fails, power off and restore `rk3566-bobcat.dtb.g285-backup` to
+`rk3566-bobcat.dtb` on the card from another computer. Leave eMMC alone.
+
+## 3. Configure Meshpoint
+
+For **fresh installs only**, clone the release candidate and inspect the
+installer. Skip the full OS upgrade by commenting out the single
+`apt-get upgrade -y -qq` line in the fresh-install branch of `scripts/install.sh`.
+Keep the package index update and dependency installation. Run the gateway
+installer only after checking that change.
+
+```bash
+sudo git clone --branch feat/v0.8.1 https://github.com/KMX415/meshpoint.git /opt/meshpoint
+cd /opt/meshpoint
+sudo nano scripts/install.sh
+sudo git diff -- scripts/install.sh
+```
+
+```bash
+sudo bash /opt/meshpoint/scripts/install.sh --platform gateway
+sudo systemctl disable --now meshpoint
 sudo meshpoint setup
 ```
 
-Use region `EU_868` on a `285EU` radio. The default frequency is then
-869.525 MHz, LongFast, SF11, BW250. Leave transmit **off** until the antenna
-is on the connector. When the wizard offers to reboot or start the service,
-decline. The SPI path it detects will be wrong or empty: it only looks at
-`/dev/spidev0.*`, and this board's concentrator is `/dev/spidev1.0`.
+Decline the wizard's reboot prompt until the drop-in is ready. Enter your
+own [activation key](https://meshradar.io) in the wizard and choose the region
+for your radio and local network. The RC wizard scans `/dev/spidev0.*`, so
+it can report no concentrator on SPI1. If setup stops with a probe error,
+resolve it before continuing.
 
-Stop the service if the installer enabled it. The drop-in in the next step
-has to be in place before the next start:
-
-```bash
-sudo systemctl disable --now meshpoint
-```
-
----
-
-## Step 6: SPI symlink, power, and reset (shutdown review pending)
-
-Back up the existing configuration and service drop-ins. Inspect
-`sudo systemctl cat meshpoint` and consolidate board-specific hooks before
-adding the drop-in below; a later `override.conf` can otherwise replace or
-append another power/reset sequence. Preserve unrelated custom settings.
-
-Merge the following fields into `/opt/meshpoint/config/local.yaml`, preserving
-other sources and settings, so capture points at the symlink the
-drop-in creates. GPIO does not belong in this file.
+Edit `/opt/meshpoint/config/local.yaml` and merge these fields into the
+existing sections. Include `concentrator` once in `capture.sources` and
+keep any other intended sources. Preserve channel keys, identity, radio
+settings and credentials. Keep TX and
+relay off during bring-up. The original #165 installation used a
+`/dev/spidev0.0` symlink. The RC accepts the real SPI1 path directly as in
+#137. Avoid creating an alias over an existing device.
 
 ```yaml
 capture:
-  sources:
-    - concentrator
-  concentrator_spi_device: "/dev/spidev0.0"
-radio:
-  region: EU_868
+  sources: [concentrator]
+  concentrator_spi_device: /dev/spidev1.0
 transmit:
+  enabled: false
+relay:
   enabled: false
 ```
 
-Keep `transmit.enabled` false until Step 7 has shown chip version `0x10` and
-the antenna is connected.
+## 4. Choose one service hook
+
+**Check power ownership before editing systemd.** These are Linux sysfs GPIO
+numbers. Check the running tree and GPIO consumers again after any boot change.
+Both paths require an active-high reset on GPIO 149 that can be driven
+through the sysfs GPIO interface. Stop if reset is reserved by a driver or ownership is
+unclear. Each block replaces the Pi reset hooks and restores the RC unit's
+sudoers and configuration/data preparation.
 
 ```bash
 sudo usermod -aG dialout meshpoint
+sudo systemctl cat meshpoint
+sudo systemctl edit meshpoint
 ```
 
-Save the power script as `/usr/local/sbin/g285-lgw-power.sh`. GPIO 125 and 122
-are the load switches (off for one second, then on). GPIO 149 is reset,
-active high; after the pulse it returns to an input, which is what the
-factory Helium script does.
+Save **one complete block**. Consolidate any existing board hooks from other
+drop-ins, preserving unrelated settings. A later drop-in can append a second
+reset sequence. Setting `RESET_GPIO=149` alone cannot perform this sequence.
 
-```bash
-sudo tee /usr/local/sbin/g285-lgw-power.sh >/dev/null << 'EOF'
-#!/bin/sh
-# Power and reset the SX1302 on a Bobcat 300 G285.
-# GPIO 125 and 122 are the load switches. GPIO 149 is reset, active high.
-# The concentrator is /dev/spidev1.0. Leave the spi-gpio node disabled.
-set -eu
+### A. Kernel owns both power lines
 
-action=${1:-start}
+Use this when the live tree and GPIO consumers show always-on regulators
+`lora_3v3` and `lora_enable` on GPIO 125 and 122 (`lora-power` and
+`lora-enable`). [@jrbecart's reset-only hook](https://github.com/KMX415/meshpoint/issues/137#issuecomment-7792924038)
+leaves both lines alone, including on shutdown. An export returning
+`EBUSY` is a reason to check ownership. Ignoring the error and then writing
+the missing `direction` files can prevent the service from starting.
 
-export_out() {
-    n=$1
-    if [ ! -d "/sys/class/gpio/gpio${n}" ]; then
-        echo "$n" > /sys/class/gpio/export
-        sleep 0.1
-    fi
-    echo out > "/sys/class/gpio/gpio${n}/direction"
-}
-
-case "$action" in
-    start)
-        export_out 125
-        export_out 122
-        export_out 149
-        echo 0 > /sys/class/gpio/gpio125/value
-        echo 0 > /sys/class/gpio/gpio122/value
-        sleep 1
-        echo 1 > /sys/class/gpio/gpio125/value
-        echo 1 > /sys/class/gpio/gpio122/value
-        sleep 0.2
-        echo 1 > /sys/class/gpio/gpio149/value
-        sleep 0.1
-        echo 0 > /sys/class/gpio/gpio149/value
-        sleep 0.1
-        echo in > /sys/class/gpio/gpio149/direction
-        ;;
-    stop)
-        # Reported #165 sequence; reset assertion is pending clarification.
-        export_out 125
-        export_out 122
-        echo 0 > /sys/class/gpio/gpio125/value
-        echo 0 > /sys/class/gpio/gpio122/value
-        ;;
-    *)
-        echo "usage: $0 {start|stop}" >&2
-        exit 1
-        ;;
-esac
-EOF
-sudo chmod 755 /usr/local/sbin/g285-lgw-power.sh
-```
-
-Meshpoint's own reset toggles Raspberry Pi GPIO 17 and 25 through `pinctrl`.
-Do not install `pinctrl` to satisfy that. On this SoC, GPIO 25 is the console
-UART. The drop-in clears the stock `ExecStartPre` / `ExecStopPost` lines, so
-the Pi script does not run, and the in-app reset fails with a warning. That
-warning is the correct outcome.
-
-```bash
-sudo mkdir -p /etc/systemd/system/meshpoint.service.d
-sudo tee /etc/systemd/system/meshpoint.service.d/g285.conf >/dev/null << 'EOF'
+```ini
 [Service]
 ExecStartPre=
-ExecStopPost=
-
 ExecStartPre=+/bin/bash -c "cp /opt/meshpoint/config/sudoers-meshpoint /etc/sudoers.d/meshpoint && chmod 440 /etc/sudoers.d/meshpoint"
 ExecStartPre=+/bin/chown -R meshpoint:meshpoint /opt/meshpoint/config
 ExecStartPre=+/bin/chown -R meshpoint:meshpoint /opt/meshpoint/data
+ExecStartPre=+/bin/sh -c 'chown root:dialout /dev/spidev1.0 && chmod 660 /dev/spidev1.0'
+# 125/122 are DT always-on regulators (already high) -> only pulse SX1302 reset (149, active high)
+ExecStartPre=+/bin/sh -c '[ -d /sys/class/gpio/gpio149 ] || echo 149 > /sys/class/gpio/export'
+ExecStartPre=+/bin/sleep 0.2
+ExecStartPre=+/bin/sh -c 'echo out > /sys/class/gpio/gpio149/direction'
+ExecStartPre=+/bin/sh -c 'echo 1 > /sys/class/gpio/gpio149/value'
+ExecStartPre=+/bin/sleep 0.1
+ExecStartPre=+/bin/sh -c 'echo 0 > /sys/class/gpio/gpio149/value'
+ExecStartPre=+/bin/sleep 0.1
+ExecStartPre=+/bin/sh -c 'echo in > /sys/class/gpio/gpio149/direction'
+ExecStartPre=+/bin/sleep 0.5
+ExecStopPost=
+ExecStopPost=+/bin/sh -c 'echo out > /sys/class/gpio/gpio149/direction 2>/dev/null; echo 1 > /sys/class/gpio/gpio149/value 2>/dev/null || true'
+```
 
-ExecStartPre=+/bin/ln -sfn /dev/spidev1.0 /dev/spidev0.0
+### B. Userspace controls both power lines
+
+Use this only when you have confirmed 125 and 122 are the power switches
+and both are available to userspace. This follows @banshee1971's #137
+power cycle and reset timing. It limits permission changes to SPI1.0 and
+stops on a failed export. On shutdown, assert reset **before** cutting
+power, as [@giukio recommended](https://github.com/KMX415/meshpoint/pull/165#issuecomment-6465688483).
+If either line is driver-owned, do not use this block.
+
+```ini
+[Service]
+ExecStartPre=
+ExecStartPre=+/bin/bash -c "cp /opt/meshpoint/config/sudoers-meshpoint /etc/sudoers.d/meshpoint && chmod 440 /etc/sudoers.d/meshpoint"
+ExecStartPre=+/bin/chown -R meshpoint:meshpoint /opt/meshpoint/config
+ExecStartPre=+/bin/chown -R meshpoint:meshpoint /opt/meshpoint/data
 ExecStartPre=+/bin/sh -c 'chown root:dialout /dev/spidev1.0 && chmod 660 /dev/spidev1.0'
 
-ExecStartPre=+/usr/local/sbin/g285-lgw-power.sh start
-ExecStopPost=+/usr/local/sbin/g285-lgw-power.sh stop
-EOF
+# Power enables, before reset
+ExecStartPre=+/bin/sh -c '[ -d /sys/class/gpio/gpio125 ] || echo 125 > /sys/class/gpio/export'
+ExecStartPre=+/bin/sh -c '[ -d /sys/class/gpio/gpio122 ] || echo 122 > /sys/class/gpio/export'
+ExecStartPre=+/bin/sleep 0.2
+ExecStartPre=+/bin/sh -c 'echo out > /sys/class/gpio/gpio125/direction'
+ExecStartPre=+/bin/sh -c 'echo out > /sys/class/gpio/gpio122/direction'
+ExecStartPre=+/bin/sh -c 'echo 0 > /sys/class/gpio/gpio125/value'
+ExecStartPre=+/bin/sh -c 'echo 0 > /sys/class/gpio/gpio122/value'
+ExecStartPre=+/bin/sleep 1
+ExecStartPre=+/bin/sh -c 'echo 1 > /sys/class/gpio/gpio125/value'
+ExecStartPre=+/bin/sh -c 'echo 1 > /sys/class/gpio/gpio122/value'
 
+# SX1302 reset, then release the GPIO to input
+ExecStartPre=+/bin/sh -c '[ -d /sys/class/gpio/gpio149 ] || echo 149 > /sys/class/gpio/export'
+ExecStartPre=+/bin/sleep 0.1
+ExecStartPre=+/bin/sh -c 'echo out > /sys/class/gpio/gpio149/direction'
+ExecStartPre=+/bin/sleep 0.1
+ExecStartPre=+/bin/sh -c 'echo 1 > /sys/class/gpio/gpio149/value'
+ExecStartPre=+/bin/sleep 0.1
+ExecStartPre=+/bin/sh -c 'echo 0 > /sys/class/gpio/gpio149/value'
+ExecStartPre=+/bin/sleep 0.1
+ExecStartPre=+/bin/sh -c 'echo in > /sys/class/gpio/gpio149/direction'
+ExecStartPre=+/bin/sleep 0.5
+
+ExecStopPost=
+ExecStopPost=+/bin/sh -c 'echo out > /sys/class/gpio/gpio149/direction && echo 1 > /sys/class/gpio/gpio149/value && echo 0 > /sys/class/gpio/gpio125/value && echo 0 > /sys/class/gpio/gpio122/value'
+```
+
+## 5. Verify the installation
+
+Reload and inspect the effective commands before starting. Check that only
+the intended board hooks remain and the Raspberry Pi reset script is absent
+from the **effective** pre-start and post-stop lists.
+
+```bash
 sudo systemctl daemon-reload
+systemctl show meshpoint -p ExecStartPre -p ExecStopPost
+```
+
+```bash
 sudo systemctl enable --now meshpoint
+systemctl show meshpoint -p ActiveState -p NRestarts
+ls -l /dev/spidev1.0
+sudo journalctl -u meshpoint -b --no-pager | grep -E 'chip version|concentrator started|ERROR|Failed'
 ```
 
-The empty `ExecStartPre=` and `ExecStopPost=` are required. They drop the Pi
-reset script that the main unit file still contains.
+1. Look for chip version `0x10`, `SX1302 concentrator started` and the
+   expected region and modem settings. Confirm actual packets from a known
+   Meshtastic node on the dashboard at `http://<device-ip>:8080`.
+2. Check three consecutive service restarts and a warm reboot. After a clean
+   shutdown, wait for power-off, unplug and reconnect power. Confirm automatic
+   startup, stable restart count and fresh reception without manual intervention.
+3. Only with the antenna connected and the region, power and duty-cycle
+   settings checked, enable TX if wanted. Confirm reception on a second
+   node. A local TX completion log alone cannot establish delivery.
+4. If configured, check MQTT and Meshradar independently. Publishing a map
+   report does not confirm that a remote map displayed it.
 
----
+## Hardware results and limits
 
-## Step 7: Verify, then enable transmit
+This guide builds on [@banshee1971's original SPI1 and GPIO report](https://github.com/KMX415/meshpoint/issues/137),
+[the guide by Giulio Berti (@giukio)](https://github.com/KMX415/meshpoint/pull/165),
+[the reconciliation in #167](https://github.com/KMX415/meshpoint/pull/167)
+and @jrbecart's follow-up tests. These are reports from individual boards.
+The combined guide has not been bench-tested on the latest RC.
 
-Reboot once and let systemd start Meshpoint. Do not start it by hand first.
+| Board and build | Reported observations |
+| --- | --- |
+| 285EU, EU868 (869.525 MHz), Meshpoint 0.7.9, older image | [@giukio](https://github.com/KMX415/meshpoint/pull/165#issuecomment-6465688483) saw RX, chip `0x10` after a clean reboot and several service restarts. A separate node listed the gateway and received its chat messages. His service stop cut the power rails without asserting reset first. He did not compare stop orders or unplug after enabling TX. |
+| G285, US LongFast (906.875 MHz), v0.8.0 (`4e78804`), reset only | [@jrbecart](https://github.com/KMX415/meshpoint/issues/137#issuecomment-7792924038) decoded a text and heard a transmitted position return via a relay. Four service restarts and a warm reboot succeeded. The [subsequent outage report](https://github.com/KMX415/meshpoint/issues/137#issuecomment-7932760201) recorded 3.5 days of radio operation but no MQTT recovery until a restart. |
+| Same G285, RC `2ea4e18`, reset only | [Clean shutdown and unplug/replug](https://github.com/KMX415/meshpoint/issues/137#issuecomment-8286282094) produced automatic concentrator startup at 33 s, MQTT and Meshradar by 34 s, first RX at 53 s and zero restarts. A second node confirmed relayed NodeInfo and telemetry. |
+| Same RC, [MQTT startup recovery after #225](https://github.com/KMX415/meshpoint/issues/137#issuecomment-8274891742) | Without an external watchdog or DNS wait, MQTT recovered 55 s after a broker refusal cleared and 32 s after DNS returned. RX, TX and relay continued during the DNS outage. A separate 7.5-day run had zero service restarts. |
 
-```bash
-sudo reboot
-```
+The frequencies above describe the test networks. These results do not
+cover every G285 revision, forced power loss on the RC,
+USB companion support, calibrated RF output or the current public map backend.
 
-After a minute:
+## Troubleshooting and upgrades
 
-```bash
-systemctl is-active meshpoint
-ls -l /dev/spidev0.0 /dev/spidev1.0
-cat /sys/class/gpio/gpio125/value /sys/class/gpio/gpio122/value
-journalctl -u meshpoint -b | grep -E "chip version|concentrator started|ERROR|Failed"
-```
-
-Expect:
-
-- `meshpoint` is `active`
-- `/dev/spidev0.0` points at `/dev/spidev1.0`
-- GPIO 125 and 122 read `1`
-- `Note: chip version is 0x10 (v1.0)`
-- `SX1302 concentrator started`
-- frequency `869.525 MHz / SF11 / BW250 (EU_868)`
-
-These lines are normal and are not a failed radio:
-
-- `In-app GPIO reset failed (pins [17, 25])`
-- `could not open I2C` on `0x39`, `0x3B`, `0x38` (this board has no temperature sensors on those addresses)
-- `No MeshCore USB device detected -- source idle`
-
-The MeshCore USB source is always added, because `auto_detect` defaults to
-true. It is a second protocol (62.5 kHz, which this SX1302 cannot demodulate).
-It is not a fallback for a dead concentrator. Meshtastic EU868 uses the
-onboard radio.
-
-Open `http://<device-ip>:8080`. The first visit asks for an admin password.
-That password is not the Meshradar key.
-
-With the antenna connected, turn transmit on and restart:
-
-```bash
-sudo nano /opt/meshpoint/config/local.yaml
-# transmit.enabled: true
-sudo systemctl restart meshpoint
-```
-
-Leave power at the default 14 dBm. EU868 duty cycle stays at the automatic 1%
-unless `transmit.max_duty_cycle_percent` is set. About a minute after restart
-the log should contain `NodeInfo broadcast OK`. This confirms the local send
-path, not delivery to another node. For end-to-end confirmation, record receipt
-on a separate Meshtastic node; that evidence is still pending for this report.
-The node name is whatever the wizard stored.
-
----
-
-## Upgrades
-
-Same rule as the G295 guide: keep the three kernel packages on hold, and keep
-`apt-get upgrade` commented out in `scripts/install.sh` after every pull.
-
-```bash
-cd /opt/meshpoint
-sudo git fetch origin
-sudo git checkout main
-sudo git pull origin main
-# comment apt-get upgrade in scripts/install.sh again if the pull restored it
-sudo bash /opt/meshpoint/scripts/install.sh
-sudo systemctl restart meshpoint
-```
-
-The device-tree edit lives on the SD boot partition, outside the git tree.
-A Meshpoint upgrade does not put `spi-gpio` back. A new Armbian image does.
-Re-check Step 3 after any reflash.
-
----
-
-## Known limits
-
-| Area | Status |
-|------|--------|
-| Concentrator startup and RX | Contributor reports one 285EU board on the pinned image / Meshpoint 0.7.9; not an RC-wide validation |
-| TX | Local NodeInfo success log reported; separate-node reception pending |
-| Shutdown/reset and repeated restarts | Sequence differs from #137; contributor clarification pending |
-| G295 steps (`spi5-m1`, GPIO 147, `/dev/spidev5.0`) | Do not use them on a G285 |
-| eMMC | Do not write it |
-| Kernel upgrade | Holds required. `apt full-upgrade` is not safe |
-| MeshCore on USB | Optional and idle unless a companion radio is plugged in. Not required for Meshtastic |
-| Bluetooth / Meshtastic phone app | Not used. The dashboard is the UI |
-
----
-
-## Troubleshooting
-
-**Chip version `0x00` or `Failed to set SX1250_0 in STANDBY_RC mode`.**
-Check, in this order:
-
-1. `spi-gpio` status is `disabled` and only `/dev/spidev1.0` exists. Unbinding the bit-bang driver at runtime is not enough; reboot after the `fdtput` change.
-2. The drop-in ran: GPIO 125 and 122 are `1` before Meshpoint opens the SPI device.
-3. The kernel packages are still held and `uname -r` is still `6.18.4-current-rockchip64`.
-4. You did not apply the G295 overlay or point `local.yaml` at `/dev/spidev5.0`.
-
-**`validate_activation` / the service restart loop.** The Meshradar key is
-missing or not an `mr1_...` token. `sudo meshpoint setup` again. Enter keeps
-the answers already stored.
-
-**Permission denied on the SPI device.** `meshpoint` must be in `dialout`, and
-the drop-in `chmod 660` must apply to `/dev/spidev1.0`.
-
-**The board never returns after Step 3.** Restore
-`/boot/dtb/rockchip/rk3566-bobcat.dtb.bak` from another computer. Do not
-replace the blob with `rk3566-bobcat-29x.dtb`.
-
-**Service fails after `apt upgrade`.** If a kernel package moved despite the
-hold, reflash the SD from the same image and repeat from Step 2. Do not repair
-it by writing the eMMC.
+- **GPIO export or direction fails.** Stop and recheck the active tree and
+  line owners. Never try to take a rail away from the kernel. If power is
+  always on, remove any inherited power writes and use A.
+- **Chip reads `0x00`.** Confirm the booted DTB, SPI controller, SPI permissions
+  and reset pulse. A manual probe may inherit `spi-lsb-first`. @jrbecart
+  reported success with mode 0, MSB first (`lsbfirst = False` in py-spidev).
+  An in-app warning about Pi GPIO 17/25 can occur even when the board hook
+  worked. Do not install Pi `pinctrl` to drive those pins on this board.
+- **LongFast detects packets but rejects them.** [@timelf123's report](https://github.com/KMX415/meshpoint/issues/137#issuecomment-8270721708)
+  remains open for comparison. Both units reported model ID `0x00`, distinct
+  from chip version `0x10`. [@jrbecart's data](https://github.com/KMX415/meshpoint/issues/137#issuecomment-8274891943)
+  includes successful SF11 / 250 kHz / `0x2B` reception, with limited data
+  stronger than −80 dBm. Compare like-for-like signal levels, RSSI, SNR and
+  CRC failures before attributing a cause.
+- **Upgrades.** Keep the package holds. After a successful fresh install,
+  revert only the temporary installer edit after inspecting `git diff` so
+  updates see a clean checkout. The RC installer skips the full OS upgrade
+  when it detects an existing install. Back up before updating and compare
+  the stock [gateway unit](../scripts/meshpoint.service) with the override
+  after each update. Recheck the running DTB and ownership after any image
+  change. If a change fails, restore the saved boot files, configuration
+  and overrides before starting again.

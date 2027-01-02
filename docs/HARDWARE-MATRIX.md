@@ -64,7 +64,7 @@ in the service. Also see the "RAK Hotspot V2 specific issues" section in
 | You want easiest reflash (back panel access) | RAK Hotspot V2 (4 bottom screws) |
 | You want PoE and a sealed outdoor-style enclosure | Syncrobit Chameleon (after eMMC reflash) |
 | You already have a Chameleon and a CM4 USB carrier | Repurpose with [Syncrobit Chameleon guide](SYNCROBIT-CHAMELEON.md) |
-| You want a very cheap used SX1302 miner (non-Pi host) | Bobcat Miner 300 with [Bobcat guide](BOBCAT-300.md) (manual config) |
+| You want a very cheap used SX1302 miner (non-Pi host) | Bobcat Miner 300 with manual setup for [G285](BOBCAT-G285.md) or [G295](BOBCAT-300.md) |
 | You have a RAK WisMesh Pi Node HAT (RAK6421) | [WisMesh Node (experimental)](#wismesh-node-rak6421-hat-experimental) on branch `feat/wismesh-hat` |
 
 ### Syncrobit Chameleon notes
@@ -201,12 +201,18 @@ sicXnull in [PR #138](https://github.com/KMX415/meshpoint/pull/138).
 
 ### Bobcat Miner 300 notes
 
-The Bobcat is **not** a Raspberry Pi: it uses **Rockchip RK3566**, onboard
-**eMMC**, and an SX1302-class concentrator. The G295 guide uses SPI bus **`spidev5.0`** after the
-`spi5-m1` Armbian overlay. Meshpoint does **not** auto-detect this layout;
-follow **[Bobcat Miner 300 guide](BOBCAT-300.md)** for kernel holds, `local.yaml`,
-and systemd `ExecStartPre` hooks (GPIO **149** reset, **147** PA enable, SPI
-symlinks to `/dev/spidev0.0`).
+These miners use a Rockchip RK3566 host and an onboard SX1302-class
+concentrator. Select the correct board before installing Armbian.
+
+**[G285](BOBCAT-G285.md)** boots from microSD. Use SPI1 (`/dev/spidev1.0`)
+and reset GPIO 149. If the device tree owns GPIOs 125 and 122, use only
+the reset hook. Other reported images require manual power control.
+[Community tests](BOBCAT-G285.md#hardware-results-and-limits) include
+restarts, cold boot, RX, peer-confirmed TX and MQTT recovery. Results
+apply to the listed boards, images and Meshpoint revisions.
+
+**[G295](BOBCAT-300.md)** requires the `spi5-m1` overlay, `/dev/spidev5.0`,
+SPI symlinks, GPIO 147 for PA enable and GPIO 149 for reset.
 
 | | Bobcat Miner 300 (G295 validated) |
 |---|---|
@@ -218,14 +224,7 @@ symlinks to `/dev/spidev0.0`).
 | **MeshCore USB** | Powered hub reported; OTG unconfirmed |
 | **Typical price (used)** | ~$15-40 |
 
-Model **G290** remains unvalidated; similarity to G295 is not confirmation.
-**G285** is [community-reported working in #137](https://github.com/KMX415/meshpoint/issues/137)
-with **`spi1` / `/dev/spidev1.0`**, power enables **125/122**, and reset **149**
-(Linux sysfs GPIO numbers). Use the [image-specific G285 guide](BOBCAT-G285.md),
-not the G295 GPIO 147/SPI5 setup. #165 adds pinned-image startup after reboot,
-RX and local TX-log observations. Shutdown/reset, repeated service restarts,
-and separate-node TX confirmation remain pending; these reports do not
-establish reliability across all G285 variants.
+Model **G290** remains unvalidated.
 Do not confuse with **Nebra Indoor Rock Pi 4** units that ship **SX1301**
 concentrators (not supported).
 
